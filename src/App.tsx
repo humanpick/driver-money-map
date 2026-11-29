@@ -14,7 +14,7 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-const APP_VERSION = '1.0.23';
+const APP_VERSION = '1.0.24';
 const ADMIN_DEFAULT_EMAIL = 'beat4989@naver.com';
 const ADMIN_DEFAULT_NAME = '김탁송';
 const ADMIN_DEFAULT_PHONE = '01091417586';
@@ -88,6 +88,28 @@ const forceClearAndReload = async () => {
     }
   } catch (e) {}
   window.location.reload();
+};
+
+// 서버의 version.json과 현재 앱 버전이 다를 때만 캐시를 지우고 새로고침 (같은 버전으로는 한 번만 시도)
+const checkServerVersion = async () => {
+  try {
+    const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const serverVersion = data?.version;
+    if (!serverVersion) return;
+
+    if (serverVersion === APP_VERSION) {
+      sessionStorage.removeItem('app_reloaded_version');
+      return;
+    }
+
+    const lastAttempted = sessionStorage.getItem('app_reloaded_version');
+    if (lastAttempted === serverVersion) return;
+
+    sessionStorage.setItem('app_reloaded_version', serverVersion);
+    await forceClearAndReload();
+  } catch (e) {}
 };
 
 interface DrivingRecord {
@@ -176,27 +198,6 @@ export default function App() {
 
   // [강제 업데이트 1번 + 무한 새로고침 방지 안전장치] version.json 자동 감지
   useEffect(() => {
-    const checkServerVersion = async () => {
-      try {
-        const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        const serverVersion = data?.version;
-        if (!serverVersion) return;
-
-        if (serverVersion === APP_VERSION) {
-          sessionStorage.removeItem('app_reloaded_version');
-          return;
-        }
-
-        const lastAttempted = sessionStorage.getItem('app_reloaded_version');
-        if (lastAttempted === serverVersion) return;
-
-        sessionStorage.setItem('app_reloaded_version', serverVersion);
-        await forceClearAndReload();
-      } catch (e) {}
-    };
-
     checkServerVersion();
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') checkServerVersion();
@@ -205,13 +206,14 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, []);
 
-  // [강제 업데이트 2번] 관제탑 실시간 강제 새로고침 신호 수신
+  // [강제 업데이트 2번] 관제탑 실시간 업데이트 신호 수신
+  // 이 채널은 누구나 신호를 보낼 수 있으므로, 신호를 받으면 바로 새로고침하지 않고
+  // 서버의 version.json이 실제로 새 버전일 때만 새로고침함 (장난 신호로 반복 새로고침 방지)
   useEffect(() => {
     const channel = supabase
       .channel('app-force-update')
       .on('broadcast', { event: 'force-reload' }, () => {
-        sessionStorage.removeItem('app_reloaded_version');
-        forceClearAndReload();
+        checkServerVersion();
       })
       .subscribe();
     forceUpdateChannelRef.current = channel;
@@ -221,7 +223,7 @@ export default function App() {
   }, []);
 
   const handleBroadcastForceUpdate = async () => {
-    if (!window.confirm('현재 앱을 사용 중인 모든 기사님의 화면을 강제로 새로고침(최신 버전 적용) 하시겠습니까?')) return;
+    if (!window.confirm('배포 후 public/version.json 버전을 올리셨나요?\n현재 앱을 사용 중인 모든 기사님 화면이 새 버전인지 확인하고, 새 버전이면 새로고침합니다.')) return;
     if (forceUpdateChannelRef.current) {
       await forceUpdateChannelRef.current.send({
         type: 'broadcast',
@@ -550,8 +552,21 @@ export default function App() {
   };
 
   const fetchAdminData = async () => {
-    const { data: profiles } = await supabase.from('profiles').select('*').order('last_login_at', { ascending: false });
-    const { data: allRecs } = await supabase.from('driving_records').select('*').limit(20000);
+    // Supabase는 한 번에 최대 1,000행만 돌려주므로 1,000행씩 나눠서 끝까지 가져옴
+    const fetchAllRows = async (table: string, orderColumn: string, ascending: boolean) => {
+      const pageSize = 1000;
+      const rows: any[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase.from(table).select('*').order(orderColumn, { ascending }).range(from, from + pageSize - 1);
+        if (error) { alert(`관리자 데이터(${table}) 불러오기 실패: ${error.message}`); return null; }
+        rows.push(...(data || []));
+        if (!data || data.length < pageSize) break;
+      }
+      return rows;
+    };
+    // 페이지가 겹치거나 빠지지 않도록 고유한 id 순으로 가져옴 (화면 정렬은 관리자 정렬 옵션이 담당)
+    const profiles = await fetchAllRows('profiles', 'id', true);
+    const allRecs = await fetchAllRows('driving_records', 'id', true);
     const currentMonthStr = getTodayKST().substring(0, 7);
     const lastMonthStr = getPrevMonthPrefix(currentMonthStr);
     
@@ -909,28 +924,51 @@ export default function App() {
   const handleBulkDeleteRecords = async () => {
     if (selectedRecordIds.length === 0) return; if (!window.confirm('선택한 운행 기록을 삭제하시겠습니까? (삭제 직후 상단에서 복구 가능)')) return;
     const recordsToDelete = records.filter(r => selectedRecordIds.includes(r.id));
-    try {
-      for (let i = 0; i < selectedRecordIds.length; i += 50) { await supabase.from('driving_records').delete().in('id', selectedRecordIds.slice(i, i + 50)); }
-      setRecords(records.filter((r) => !selectedRecordIds.includes(r.id))); setLastDeletedRecords(recordsToDelete); setSelectedRecordIds([]);
-    } catch (error: any) { alert('삭제 실패: ' + error.message); }
+    // supabase는 실패해도 예외를 던지지 않고 error를 돌려주므로 묶음마다 확인하고, 실제로 지워진 것만 화면에서 뺌
+    const deletedIds: string[] = [];
+    let failMessage = '';
+    for (let i = 0; i < selectedRecordIds.length; i += 50) {
+      const chunk = selectedRecordIds.slice(i, i + 50);
+      const { error } = await supabase.from('driving_records').delete().in('id', chunk);
+      if (error) { failMessage = error.message; break; }
+      deletedIds.push(...chunk);
+    }
+    if (deletedIds.length > 0) {
+      setRecords(records.filter((r) => !deletedIds.includes(r.id)));
+      setLastDeletedRecords(recordsToDelete.filter(r => deletedIds.includes(r.id)));
+      setSelectedRecordIds(selectedRecordIds.filter(id => !deletedIds.includes(id)));
+    }
+    if (failMessage) alert(`삭제 실패: ${failMessage}${deletedIds.length > 0 ? `\n(${deletedIds.length}건은 삭제됨)` : ''}`);
   };
 
   const handleUndoDelete = async () => {
     if (lastDeletedRecords.length === 0 || !session) return;
-    const payloads = lastDeletedRecords.map(r => ({ id: r.id, user_id: session.user.id, date: r.date, start_time: r.startTime, end_time: r.endTime, departure: r.departure, destination: r.destination, gross_amount: r.grossAmount, fee_rate: r.feeRate, fuel_amount: r.fuelAmount, extra_expense_amount: r.extraExpenseAmount, tip_amount: r.tipAmount, is_gross_paid: r.isGrossPaid, is_expense_paid: r.isExpensePaid, net_amount: r.netAmount, total_claim_amount: r.totalClaimAmount, payment_method: r.paymentMethod || '현금', platform: r.platform || '미지정', memo: r.memo || '' }));
+    const payloads = lastDeletedRecords.map(r => ({ id: r.id, user_id: session.user.id, date: r.date, start_time: r.startTime, end_time: r.endTime, departure: r.departure, destination: r.destination, gross_amount: r.grossAmount, fee_rate: r.feeRate, fuel_amount: r.fuelAmount, extra_expense_amount: r.extraExpenseAmount, tip_amount: r.tipAmount, is_gross_paid: r.isGrossPaid, is_expense_paid: r.isExpensePaid, net_amount: r.netAmount, total_claim_amount: r.totalClaimAmount, payment_method: r.paymentMethod || '현금', platform: r.platform || '미지정', memo: r.memo || '', claim_sent_at: r.claimSentAt || null, paid_at: r.paidAt || null }));
     const insertWithFallback = async (chunk: any[]) => {
       let res = await supabase.from('driving_records').insert(chunk);
-      if (res.error && (res.error.message.includes('payment_method') || res.error.message.includes('platform') || res.error.message.includes('memo'))) {
-        const fb = chunk.map(p => { const c = { ...p }; delete c.payment_method; delete c.platform; delete c.memo; return c; });
+      if (res.error && ['payment_method', 'platform', 'memo', 'claim_sent_at', 'paid_at'].some(col => res.error!.message.includes(col))) {
+        const fb = chunk.map(p => { const c = { ...p }; delete c.payment_method; delete c.platform; delete c.memo; delete c.claim_sent_at; delete c.paid_at; return c; });
         res = await supabase.from('driving_records').insert(fb);
       }
       return res;
     };
-    try {
-      for (let i = 0; i < payloads.length; i += 50) { await insertWithFallback(payloads.slice(i, i + 50)); }
-      const updated = [...records, ...lastDeletedRecords]; updated.sort((a, b) => a.date.localeCompare(b.date));
-      setRecords(updated); setLastDeletedRecords([]); alert(`${lastDeletedRecords.length}건 복구 완료`);
-    } catch (error: any) { alert('복구 실패: ' + error.message); }
+    // 정산 문자 발송·입금 기록(claim_sent_at, paid_at)도 함께 복구하고, 실제로 복구된 것만 화면에 되돌림
+    const restoredIds: string[] = [];
+    let failMessage = '';
+    for (let i = 0; i < payloads.length; i += 50) {
+      const chunk = payloads.slice(i, i + 50);
+      const { error } = await insertWithFallback(chunk);
+      if (error) { failMessage = error.message; break; }
+      restoredIds.push(...chunk.map(p => p.id));
+    }
+    if (restoredIds.length > 0) {
+      const restored = lastDeletedRecords.filter(r => restoredIds.includes(r.id));
+      const updated = [...records, ...restored]; updated.sort((a, b) => a.date.localeCompare(b.date));
+      setRecords(updated);
+      setLastDeletedRecords(lastDeletedRecords.filter(r => !restoredIds.includes(r.id)));
+    }
+    if (failMessage) alert(`복구 실패: ${failMessage}${restoredIds.length > 0 ? `\n(${restoredIds.length}건은 복구됨)` : ''}`);
+    else alert(`${restoredIds.length}건 복구 완료`);
   };
 
   const handleAddExpense = async (e: React.FormEvent) => {
@@ -950,7 +988,11 @@ export default function App() {
       alert('경비 저장 실패: ' + error.message);
     }
   };
-  const handleDeleteExpense = async (id: string) => { await supabase.from('expenses').delete().eq('id', id); setExpenses(expenses.filter((e) => e.id !== id)); };
+  const handleDeleteExpense = async (id: string) => {
+    const { error } = await supabase.from('expenses').delete().eq('id', id);
+    if (error) { alert('경비 삭제 실패: ' + error.message); return; }
+    setExpenses(expenses.filter((e) => e.id !== id));
+  };
   
   const handleAddMonthlyFixedItem = () => {
     if (!newMonthlyMemo.trim() || !newMonthlyAmount) return; const amt = cleanNumber(newMonthlyAmount); if (amt <= 0) return;
