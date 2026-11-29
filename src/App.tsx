@@ -14,7 +14,7 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-const APP_VERSION = '1.0.24';
+const APP_VERSION = '1.0.25';
 const ADMIN_DEFAULT_EMAIL = 'beat4989@naver.com';
 const ADMIN_DEFAULT_NAME = '김탁송';
 const ADMIN_DEFAULT_PHONE = '01091417586';
@@ -90,26 +90,35 @@ const forceClearAndReload = async () => {
   window.location.reload();
 };
 
-// 서버의 version.json과 현재 앱 버전이 다를 때만 캐시를 지우고 새로고침 (같은 버전으로는 한 번만 시도)
-const checkServerVersion = async () => {
+// 서버의 version.json과 현재 앱 버전이 다를 때만 캐시를 지우고 새로고침
+// 같은 버전으로 자동 새로고침은 최대 2번까지 시도 (무한 새로고침 방지)
+// 2번 모두 실패하면 'stale'을 돌려주고, 화면에 "업데이트" 버튼을 띄움
+const MAX_AUTO_RELOAD = 2;
+const checkServerVersion = async (): Promise<'latest' | 'reloading' | 'stale' | 'unknown'> => {
   try {
     const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) return 'unknown';
     const data = await res.json();
     const serverVersion = data?.version;
-    if (!serverVersion) return;
+    if (!serverVersion) return 'unknown';
 
     if (serverVersion === APP_VERSION) {
       sessionStorage.removeItem('app_reloaded_version');
-      return;
+      sessionStorage.removeItem('app_reload_attempts');
+      return 'latest';
     }
 
     const lastAttempted = sessionStorage.getItem('app_reloaded_version');
-    if (lastAttempted === serverVersion) return;
+    const attempts = lastAttempted === serverVersion ? Number(sessionStorage.getItem('app_reload_attempts') || '0') : 0;
+    if (attempts >= MAX_AUTO_RELOAD) return 'stale';
 
     sessionStorage.setItem('app_reloaded_version', serverVersion);
+    sessionStorage.setItem('app_reload_attempts', String(attempts + 1));
     await forceClearAndReload();
-  } catch (e) {}
+    return 'reloading';
+  } catch (e) {
+    return 'unknown';
+  }
 };
 
 interface DrivingRecord {
@@ -191,19 +200,36 @@ const calcRecoveredForRecord = (r: { claimSentAt?: string; isGrossPaid: boolean;
 };
 
 export default function App() {
-  const { needRefresh: [needRefresh, setNeedRefresh], updateServiceWorker } = useRegisterSW({ onRegistered(r) {}, onRegisterError(error) {} });
+  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const { needRefresh: [needRefresh, setNeedRefresh], updateServiceWorker } = useRegisterSW({
+    onRegistered(r) { if (r) swRegistrationRef.current = r; },
+    onRegisterError(error) {},
+  });
   useEffect(() => { if (needRefresh) updateServiceWorker(true); }, [needRefresh, updateServiceWorker]);
 
   const forceUpdateChannelRef = useRef<any>(null);
+  // 자동 새로고침이 모두 실패했을 때만 화면 상단에 "업데이트" 버튼을 띄움
+  const [updateStuck, setUpdateStuck] = useState(false);
 
   // [강제 업데이트 1번 + 무한 새로고침 방지 안전장치] version.json 자동 감지
+  // 앱을 열 때, 다시 화면에 띄울 때, 켜 둔 채로 30분마다 확인
   useEffect(() => {
-    checkServerVersion();
+    const runCheck = async () => {
+      try { await swRegistrationRef.current?.update(); } catch (e) {}
+      const result = await checkServerVersion();
+      if (result === 'stale') setUpdateStuck(true);
+      else if (result === 'latest') setUpdateStuck(false);
+    };
+    runCheck();
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') checkServerVersion();
+      if (document.visibilityState === 'visible') runCheck();
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    const timer = window.setInterval(runCheck, 30 * 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(timer);
+    };
   }, []);
 
   // [강제 업데이트 2번] 관제탑 실시간 업데이트 신호 수신
@@ -212,8 +238,9 @@ export default function App() {
   useEffect(() => {
     const channel = supabase
       .channel('app-force-update')
-      .on('broadcast', { event: 'force-reload' }, () => {
-        checkServerVersion();
+      .on('broadcast', { event: 'force-reload' }, async () => {
+        const result = await checkServerVersion();
+        if (result === 'stale') setUpdateStuck(true);
       })
       .subscribe();
     forceUpdateChannelRef.current = channel;
@@ -1289,7 +1316,27 @@ export default function App() {
   const currentMonthDisplayRecords = records.filter(r => r.date.startsWith(`${calYear}-${String(calMonth + 1).padStart(2, '0')}`));
   const currentActionRecord = actionRecordId ? records.find(r => r.id === actionRecordId) || null : null;
 
-  const injectStyles = () => (
+  // 자동 업데이트가 실패한 경우에만 모든 화면 위에 표시되는 업데이트 안내
+  const renderUpdateBanner = () => {
+    if (!updateStuck) return null;
+    return (
+      <div className="fixed top-0 inset-x-0 z-[100] p-2 flex justify-center pointer-events-none">
+        <div className="pointer-events-auto max-w-md w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#38BDF8] text-[#0B1120] shadow-2xl">
+          <span className="text-xs font-bold">새 버전이 나왔어요. 눌러서 업데이트해 주세요.</span>
+          <button
+            type="button"
+            onClick={() => { sessionStorage.removeItem('app_reloaded_version'); sessionStorage.removeItem('app_reload_attempts'); forceClearAndReload(); }}
+            className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0B1120] text-white text-xs font-bold cursor-pointer"
+          >
+            업데이트
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const injectStyles = () => (<>
+    {renderUpdateBanner()}
     <style dangerouslySetInnerHTML={{ __html: `
       @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
       * { font-family: 'Pretendard', sans-serif !important; }
@@ -1305,7 +1352,7 @@ export default function App() {
       @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
       .scrollbar-hide::-webkit-scrollbar { display: none; } .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
     ` }} />
-  );
+  </>);
 
   const renderPrivacyModal = () => {
     if (!showPrivacyModal) return null;
@@ -2986,7 +3033,7 @@ export default function App() {
                   <MessageSquare className="w-3.5 h-3.5" /> 단톡방 입장 (참여코드: {KAKAO_CHAT_CODE} 자동복사)
                 </button>
               )}
-              <button onClick={() => { sessionStorage.removeItem('app_reloaded_version'); forceClearAndReload(); }} className="w-full py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer">
+              <button onClick={() => { sessionStorage.removeItem('app_reloaded_version'); sessionStorage.removeItem('app_reload_attempts'); forceClearAndReload(); }} className="w-full py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer">
                 <RefreshCw className="w-3.5 h-3.5" /> 최신 버전 강제 새로고침
               </button>
               <button onClick={() => setShowPrivacyModal(true)} className="w-full py-2.5 bg-white/5 hover:bg-white/10 text-slate-300 font-semibold rounded-lg text-xs cursor-pointer">개인정보 처리방침 및 탈퇴 안내</button>
