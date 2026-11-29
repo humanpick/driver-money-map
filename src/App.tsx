@@ -20,6 +20,7 @@ const ADMIN_DEFAULT_NAME = '김탁송';
 const ADMIN_DEFAULT_PHONE = '01091417586';
 const KAKAO_CHAT_URL = 'https://open.kakao.com/o/gshehyWi';
 const KAKAO_CHAT_CODE = '7586';
+const LOCAL_OWNER_KEY = 'jundriver_local_owner';
 const PLATFORMS = [
   { name: '로지', defaultFee: '20' },
   { name: '아이콘', defaultFee: '20' },
@@ -293,13 +294,8 @@ export default function App() {
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [lastDeletedRecords, setLastDeletedRecords] = useState<DrivingRecord[]>([]);
   const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
-  const [offDays, setOffDays] = useState<Record<string, string>>(() => {
-    try {
-      const saved = localStorage.getItem('jundriver_off_days_v1');
-      if (saved) { const parsed = JSON.parse(saved); if (parsed && typeof parsed === 'object') return parsed; }
-    } catch (e) {}
-    return {};
-  });
+  // 계정별 데이터는 로그인 후 fetchUserData에서 불러옴 (이전 계정 데이터가 섞이지 않도록 기본값으로 시작)
+  const [offDays, setOffDays] = useState<Record<string, string>>({});
   const [offDayModalDate, setOffDayModalDate] = useState<string | null>(null);
   const [offDayReasonInput, setOffDayReasonInput] = useState<string>('정기 휴무');
   const [bulkOffModalOpen, setBulkOffModalOpen] = useState<boolean>(false);
@@ -310,7 +306,9 @@ export default function App() {
     setOffDays(nextOffDays);
     localStorage.setItem('jundriver_off_days_v1', JSON.stringify(nextOffDays));
     if (session?.user?.id) {
-      supabase.from('profiles').update({ off_days: nextOffDays }).eq('id', session.user.id);
+      // supabase 요청은 await(또는 then) 해야 실제로 전송됨. 전에는 이 줄이 실행되지 않아 휴무가 기기에만 저장됐음
+      supabase.from('profiles').update({ off_days: nextOffDays }).eq('id', session.user.id)
+        .then(({ error }) => { if (error) alert('휴무 저장 실패: ' + error.message); });
     }
   };
 
@@ -358,13 +356,7 @@ export default function App() {
   };
 
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
-  const [accounts, setAccounts] = useState<BankAccount[]>(() => {
-    try {
-      const saved = localStorage.getItem('jundriver_accounts_v2');
-      if (saved) { const parsed = JSON.parse(saved); if (Array.isArray(parsed)) return parsed; }
-    } catch (e) {}
-    return [{ id: '1', bankName: '신한은행', accountNumber: '110-123-456789', holder: '김탁송' }];
-  });
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
 
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
   const [noticeList, setNoticeList] = useState<NoticeItem[]>([]);
@@ -406,24 +398,16 @@ export default function App() {
   const [expAmount, setExpAmount] = useState(''); const [expMemo, setExpMemo] = useState('');
   const [bankName, setBankName] = useState(''); const [accountNumber, setAccountNumber] = useState(''); const [holder, setHolder] = useState('');
 
-  const [targetIncome, setTargetIncome] = useState<string>(() => {
-    try { const s = localStorage.getItem('jundriver_target_v2'); if (s) { const parsed = JSON.parse(s); return parsed.income ? String(parsed.income) : '5,000,000'; } } catch (e) {}
-    return '5,000,000';
-  });
-  const [targetDays, setTargetDays] = useState<string>(() => {
-    try { const s = localStorage.getItem('jundriver_target_v2'); if (s) { const parsed = JSON.parse(s); return parsed.days ? String(parsed.days) : '25'; } } catch (e) {}
-    return '25';
-  });
+  const [targetIncome, setTargetIncome] = useState<string>('5,000,000');
+  const [targetDays, setTargetDays] = useState<string>('25');
 
-  const [monthlyFixedItems, setMonthlyFixedItems] = useState<MonthlyFixed[]>(() => {
-    try { const s = localStorage.getItem('jundriver_monthly_fixed_v1'); if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) return parsed; } } catch (e) {}
-    return [];
-  });
+  const [monthlyFixedItems, setMonthlyFixedItems] = useState<MonthlyFixed[]>([]);
   const [newMonthlyMemo, setNewMonthlyMemo] = useState('');
   const [newMonthlyAmount, setNewMonthlyAmount] = useState('');
   const [newMonthlyPlatform, setNewMonthlyPlatform] = useState('공통');
 
   const cloudSettingsLoadedRef = useRef(false);
+  const lastLoadedUserIdRef = useRef<string | null | undefined>(undefined);
 
   const syncUserSettingsToCloud = async (userId: string, partial: {
     bank_accounts?: BankAccount[];
@@ -434,12 +418,14 @@ export default function App() {
     await supabase.from('profiles').update(partial).eq('id', userId);
   };
 
-  useEffect(() => { localStorage.setItem('jundriver_accounts_v2', JSON.stringify(accounts)); }, [accounts]);
-  useEffect(() => { localStorage.setItem('jundriver_monthly_fixed_v1', JSON.stringify(monthlyFixedItems)); }, [monthlyFixedItems]);
+  // 현재 계정 데이터를 다 불러온 뒤에만 기기에 저장 (초기화 중 빈 값으로 덮어쓰지 않도록)
+  useEffect(() => { if (cloudSettingsLoadedRef.current) localStorage.setItem('jundriver_accounts_v2', JSON.stringify(accounts)); }, [accounts]);
+  useEffect(() => { if (cloudSettingsLoadedRef.current) localStorage.setItem('jundriver_monthly_fixed_v1', JSON.stringify(monthlyFixedItems)); }, [monthlyFixedItems]);
 
   useEffect(() => {
+    if (!cloudSettingsLoadedRef.current) return;
     localStorage.setItem('jundriver_target_v2', JSON.stringify({ income: targetIncome, days: targetDays }));
-    if (!session?.user?.id || !cloudSettingsLoadedRef.current) return;
+    if (!session?.user?.id) return;
     const timer = setTimeout(() => {
       syncUserSettingsToCloud(session.user.id, { target_settings: { income: targetIncome, days: targetDays } });
     }, 600);
@@ -462,6 +448,16 @@ export default function App() {
     }
   };
 
+  // 계정이 바뀌거나 로그아웃할 때 이전 계정의 화면 데이터를 모두 비움
+  const resetUserScopedState = () => {
+    cloudSettingsLoadedRef.current = false;
+    setRecords([]); setExpenses([]);
+    setAccounts([]); setOffDays({}); setTargetIncome('5,000,000'); setTargetDays('25'); setMonthlyFixedItems([]);
+    setAdminMemberList([]); setAdminAllRecords([]); setAdminSelectedUser(null); setAdminSelectedUserRecords([]);
+    setSelectedRecordIds([]); setLastDeletedRecords([]);
+    setCurrentUserRole('user'); setCurrentUserProfile(null);
+  };
+
   const fetchUserData = async (userId: string, userEmail: string, userMeta?: any, userCreatedAt?: string) => {
     let role = 'user';
     const cleanMail = (userEmail || '').toLowerCase();
@@ -477,21 +473,31 @@ export default function App() {
         ? 'approved'
         : (profile?.approval_status || userMeta?.approval_status || 'approved');
 
-    if (profile) {
-      if (Array.isArray(profile.bank_accounts) && profile.bank_accounts.length > 0) {
-        setAccounts(profile.bank_accounts);
-      }
-      if (profile.target_settings && typeof profile.target_settings === 'object') {
-        if (profile.target_settings.income) setTargetIncome(String(profile.target_settings.income));
-        if (profile.target_settings.days) setTargetDays(String(profile.target_settings.days));
-      }
-      if (Array.isArray(profile.monthly_fixed_items)) {
-        setMonthlyFixedItems(profile.monthly_fixed_items);
-      }
-        if (profile.off_days && typeof profile.off_days === 'object' && !Array.isArray(profile.off_days)) {
-        setOffDays(profile.off_days);
-      }
-    }
+    // 클라우드 값이 우선. 기기 저장값은 같은 계정이 저장한 경우에만 대체값으로 사용
+    const localOwner = localStorage.getItem(LOCAL_OWNER_KEY);
+    const readLocal = (key: string) => {
+      if (localOwner !== userId) return null;
+      try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : null; } catch (e) { return null; }
+    };
+    const localAccounts = readLocal('jundriver_accounts_v2');
+    const localOffDays = readLocal('jundriver_off_days_v1');
+    const localTarget = readLocal('jundriver_target_v2');
+    const localFixed = readLocal('jundriver_monthly_fixed_v1');
+
+    if (Array.isArray(profile?.bank_accounts) && profile.bank_accounts.length > 0) setAccounts(profile.bank_accounts);
+    else setAccounts(Array.isArray(localAccounts) ? localAccounts : []);
+
+    const target = profile?.target_settings && typeof profile.target_settings === 'object' ? profile.target_settings : localTarget;
+    setTargetIncome(target?.income ? String(target.income) : '5,000,000');
+    setTargetDays(target?.days ? String(target.days) : '25');
+
+    if (Array.isArray(profile?.monthly_fixed_items)) setMonthlyFixedItems(profile.monthly_fixed_items);
+    else setMonthlyFixedItems(Array.isArray(localFixed) ? localFixed : []);
+
+    if (profile?.off_days && typeof profile.off_days === 'object' && !Array.isArray(profile.off_days)) setOffDays(profile.off_days);
+    else setOffDays(localOffDays && typeof localOffDays === 'object' && !Array.isArray(localOffDays) ? localOffDays : {});
+
+    localStorage.setItem(LOCAL_OWNER_KEY, userId);
     cloudSettingsLoadedRef.current = true;
 
     const currentCount = profile?.login_count || 0;
@@ -664,15 +670,17 @@ export default function App() {
   useEffect(() => {
     fetchNotices();
     fetchDriverNotices();
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      if (session?.user) fetchUserData(session.user.id, session.user.email || '', session.user.user_metadata, session.user.created_at);
-    });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      if (session?.user) fetchUserData(session.user.id, session.user.email || '', session.user.user_metadata, session.user.created_at);
-      else { cloudSettingsLoadedRef.current = false; setRecords([]); setExpenses([]); setCurrentUserRole('user'); setCurrentUserProfile(null); }
-    });
+    // 계정이 실제로 바뀔 때만 초기화 후 다시 불러옴 (토큰 갱신 때마다 다시 불러오지 않음)
+    const handleSession = (s: any) => {
+      setSession(s);
+      const uid = s?.user?.id || null;
+      if (uid === lastLoadedUserIdRef.current) return;
+      lastLoadedUserIdRef.current = uid;
+      resetUserScopedState();
+      if (s?.user) fetchUserData(s.user.id, s.user.email || '', s.user.user_metadata, s.user.created_at);
+    };
+    supabase.auth.getSession().then(({ data: { session } }) => handleSession(session));
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => handleSession(session));
     return () => subscription.unsubscribe();
   }, []);
 
@@ -977,7 +985,7 @@ export default function App() {
 
   const handleAddAccount = (e: React.FormEvent) => {
     e.preventDefault(); if (!bankName || !accountNumber) return;
-    const nextAccounts = [...accounts, { id: Date.now().toString(), bankName, accountNumber, holder: holder || '김탁송' }];
+    const nextAccounts = [...accounts, { id: Date.now().toString(), bankName, accountNumber, holder: holder || currentUserProfile?.name || '' }];
     setAccounts(nextAccounts);
     if (session?.user?.id) syncUserSettingsToCloud(session.user.id, { bank_accounts: nextAccounts });
     setBankName(''); setAccountNumber(''); setHolder('');
@@ -1093,7 +1101,7 @@ export default function App() {
   const handleExportAdminCSV = () => { if (adminAllRecords.length === 0) return; const headers = ['프로그램', '일자', '출발지', '도착지', '운임', '수수료율', '주유비', '결제수단', '기타부대비용', '팁', '순수익', '운임입금', '대납입금', '기타사항']; const rows = adminAllRecords.map((r) => [r.platform || '미지정', r.date, `"${r.departure}"`, `"${r.destination}"`, r.grossAmount, `${r.feeRate}%`, r.fuelAmount, r.paymentMethod || '현금', r.extraExpenseAmount, r.tipAmount, r.netAmount, r.isGrossPaid ? '완료' : '미수금', r.isExpensePaid ? '완료' : '미수금', `"${(r.memo || '').replace(/"/g, '""')}"`]); const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n'); const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `탁송대리비서_전체운행내역.csv`; link.click(); };
 
   const buildClaimText = (r: DrivingRecord, withGross: boolean, withFuel: boolean, withExtra: boolean) => {
-    const pAcc = accounts[0] || { bankName: '은행', accountNumber: '계좌', holder: '예금주' }; const dPhone = formatPhoneNumber(currentUserProfile?.phone || session?.user?.user_metadata?.phone || ADMIN_DEFAULT_PHONE); const dName = currentUserProfile?.name || session?.user?.user_metadata?.name || ADMIN_DEFAULT_NAME;
+    const pAcc = accounts[0] || { bankName: '은행', accountNumber: '계좌', holder: '예금주' }; const dPhone = formatPhoneNumber(currentUserProfile?.phone || session?.user?.user_metadata?.phone || ''); const dName = currentUserProfile?.name || session?.user?.user_metadata?.name || '';
     let total = 0; let iText = '';
     if (withGross) { total += r.grossAmount; iText += `* 탁송운임: ${r.grossAmount.toLocaleString()}원\n`; }
     if (withFuel && r.fuelAmount > 0) { total += r.fuelAmount; iText += `* 대납 주유비: ${r.fuelAmount.toLocaleString()}원\n`; }
@@ -1103,6 +1111,7 @@ export default function App() {
   const handleToggleInclude = (type: 'gross' | 'fuel' | 'extra') => { if (!selectedClaimRecord) return; const nG = type === 'gross' ? !includeGross : includeGross; const nF = type === 'fuel' ? !includeFuel : includeFuel; const nE = type === 'extra' ? !includeExtra : includeExtra; setIncludeGross(nG); setIncludeFuel(nF); setIncludeExtra(nE); setClaimMessageText(buildClaimText(selectedClaimRecord, nG, nF, nE)); };
   
   const openClaimMessageModal = (r: DrivingRecord) => {
+    if (accounts.length === 0) { alert('정산 문자를 보내려면 먼저 [지갑] 탭에서 본인 계좌를 등록해 주세요.'); return; }
     setSelectedClaimRecord(r);
     const iG = !r.isGrossPaid; const iF = !r.isExpensePaid && r.fuelAmount > 0; const iE = !r.isExpensePaid && r.extraExpenseAmount > 0;
     setIncludeGross(iG); setIncludeFuel(iF); setIncludeExtra(iE);
