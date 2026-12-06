@@ -7,14 +7,14 @@ import {
   Copy, Car, Filter, RotateCcw, CalendarDays, ShieldCheck, ChevronRight, Smartphone,
   Fuel, AlertTriangle, MessageSquare, Check, Edit2, Coins, Sparkles, Phone,
   RefreshCw, UserX, ShieldAlert, BarChart3, Megaphone, Users, Download,
-  Award, Crown, BookmarkPlus, Radio, Send, Building2, Info, Map, Target, Navigation, Search, PieChart, Activity, ChevronLeft
+  Award, Crown, BookmarkPlus, Radio, Send, Building2, Info, Map, Target, Navigation, Search, PieChart, Activity, ChevronLeft, Camera
 } from 'lucide-react';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-const APP_VERSION = '1.0.26-test';
+const APP_VERSION = '1.0.27-test';
 const ADMIN_DEFAULT_EMAIL = 'beat4989@naver.com';
 const ADMIN_DEFAULT_NAME = '김탁송';
 const ADMIN_DEFAULT_PHONE = '01091417586';
@@ -55,7 +55,35 @@ interface InlineExpenseItem {
   amount: string;
   costType: 'SELF' | 'ADVANCE';
   paymentMethod: '카드' | '현금';
+  uncertain?: boolean;
 }
+
+const compressImageToBase64 = (file: File, maxWidth = 1024, quality = 0.8): Promise<{ base64: string; mimeType: string }> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('이미지 캔버스 초기화 실패'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
+      };
+      img.onerror = () => reject(new Error('이미지 로드 실패'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('파일 읽기 실패'));
+    reader.readAsDataURL(file);
+  });
+};
 
 const getNowTimeKST = () => {
   const now = new Date();
@@ -450,6 +478,100 @@ export default function App() {
   const [inlineExpenses, setInlineExpenses] = useState<InlineExpenseItem[]>([]);
   const [recordSaving, setRecordSaving] = useState(false);
 
+  // OCR 스샷/영수증 상태
+  const dispatchFileInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [receiptOcrLoading, setReceiptOcrLoading] = useState(false);
+  const [uncertainFields, setUncertainFields] = useState<string[]>([]);
+
+  const handleDispatchScreenshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setOcrLoading(true);
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file, 1024, 0.8);
+      const res = await fetch('/api/ocr-parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'dispatch', imageBase64: base64, mimeType }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        alert('스샷 분석 실패: ' + (json?.error || '서버 오류'));
+        return;
+      }
+      const d = json.data;
+      if (d.platform) setNewPlatform(d.platform);
+      if (d.date) setNewDate(d.date);
+      if (d.startTime) setNewStartTime(d.startTime);
+      if (d.departure) setNewDeparture(d.departure);
+      if (d.destination) setNewDestination(d.destination);
+      if (typeof d.grossAmount === 'number' && d.grossAmount > 0) {
+        setNewGross(formatNumberWithComma(d.grossAmount));
+      }
+      if (typeof d.feeRate === 'number') {
+        setNewFeeRate(String(d.feeRate));
+      }
+      setUncertainFields(Array.isArray(d.uncertainFields) ? d.uncertainFields : []);
+      alert('배차 스샷 내용을 불러왔습니다. 노란색 표시 칸만 한 번 확인해 주세요!');
+    } catch (err: any) {
+      alert('스샷 처리 중 오류: ' + (err?.message || '알 수 없는 오류'));
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const handleReceiptPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReceiptOcrLoading(true);
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file, 1024, 0.8);
+      const res = await fetch('/api/ocr-parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'receipt', imageBase64: base64, mimeType }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        alert('영수증 분석 실패: ' + (json?.error || '서버 오류'));
+        return;
+      }
+      const d = json.data;
+      setInlineExpenses(prev => [
+        ...prev,
+        {
+          id: `inexp_ocr_${Date.now()}`,
+          category: d.category || '주유비',
+          amount: d.amount > 0 ? formatNumberWithComma(d.amount) : '',
+          costType: d.suggestedCostType === 'SELF' ? 'SELF' : 'ADVANCE',
+          paymentMethod: d.paymentMethod === '현금' ? '현금' : '카드',
+          uncertain: Array.isArray(d.uncertainFields) && d.uncertainFields.length > 0,
+        },
+      ]);
+      alert(`영수증(${d.category} ${d.amount > 0 ? d.amount.toLocaleString() + '원' : ''})이 아래 경비 목록에 추가되었습니다!`);
+    } catch (err: any) {
+      alert('영수증 처리 중 오류: ' + (err?.message || '알 수 없는 오류'));
+    } finally {
+      setReceiptOcrLoading(false);
+    }
+  };
+
+  const adjustNewGross = (delta: number) => {
+    const current = cleanNumber(newGross);
+    const next = Math.max(0, current + delta);
+    setNewGross(next > 0 ? formatNumberWithComma(next) : '');
+    setUncertainFields(prev => prev.filter(f => f !== 'grossAmount'));
+  };
+
+  const getUncertainClass = (field: string) =>
+    uncertainFields.includes(field)
+      ? 'ring-2 ring-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.5)]'
+      : '';
+
   const handleClickDurationChip = (mins: number) => {
     setSelectedDurationMins(mins);
     const start = newStartTime || getNowTimeKST();
@@ -471,7 +593,7 @@ export default function App() {
   };
 
   const handleUpdateInlineExpense = (id: string, patch: Partial<InlineExpenseItem>) => {
-    setInlineExpenses(prev => prev.map(item => (item.id === id ? { ...item, ...patch } : item)));
+    setInlineExpenses(prev => prev.map(item => (item.id === id ? { ...item, ...patch, uncertain: false } : item)));
   };
 
   const handleRemoveInlineExpense = (id: string) => {
@@ -857,11 +979,21 @@ export default function App() {
 
   const handleAddRecord = async (e: React.FormEvent) => {
     e.preventDefault(); if (!session || recordSaving) return;
-    setRecordSaving(true);
     const gross = cleanNumber(newGross);
+
+    // 동일 날짜 + 출발지 + 금액 중복 등록 방지 체크
+    const duplicate = records.find(
+      r => r.date === newDate && r.departure.trim() === newDeparture.trim() && r.grossAmount === gross
+    );
+    if (duplicate) {
+      if (!window.confirm(`⚠️ ${newDate}에 동일한 배차 기록(${newDeparture} · ${gross.toLocaleString()}원)이 이미 있습니다.\n그래도 등록할까요?`)) {
+        return;
+      }
+    }
+
+    setRecordSaving(true);
     const feeRate = newPlatform === '기타어플' ? cleanNumber(newFeeRate) : 20;
 
-    // 인라인 경비 중 '대납·청구(ADVANCE)' 항목 합산 (주유비는 fuel에, 나머지는 extra에 합산)
     const advanceFuelSum = inlineExpenses
       .filter(i => i.costType === 'ADVANCE' && i.category === '주유비')
       .reduce((s, i) => s + cleanNumber(i.amount), 0);
@@ -907,7 +1039,6 @@ export default function App() {
       return;
     }
 
-    // 인라인 경비 중 '내 경비(SELF)' 항목은 경비 장부(expenses)에 동시 저장
     const selfItems = inlineExpenses.filter(i => i.costType === 'SELF' && cleanNumber(i.amount) > 0);
     if (selfItems.length > 0) {
       const expPayloads = selfItems.map((item, idx) => ({
@@ -950,6 +1081,7 @@ export default function App() {
     setNewStartTime(''); setNewEndTime(''); setSelectedDurationMins(null);
     setNewDeparture(''); setNewDestination(''); setNewGross(''); setNewFuel(''); setNewExtraExpense(''); setNewTip(''); setNewMemo(''); setNewPaymentMethod('현금');
     setInlineExpenses([]);
+    setUncertainFields([]);
   };
 
   const toggleGrossPaid = async (id: string) => {
@@ -1685,17 +1817,44 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 fade-in-text">
             {/* 배차 등록 폼 */}
             <div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg h-fit">
-              <h3 className="text-sm font-bold text-white mb-1 flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#8B5CF6]" />새 운행 배차 등록</h3>
-              <p className="text-[11px] text-[#38BDF8] font-medium mb-4 ml-6">기본 수수료 20% 고정 (기타어플 선택 시 직접 수정 가능)</p>
+              <div className="flex items-center justify-between mb-1">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#8B5CF6]" />새 운행 배차 등록</h3>
+              </div>
+              <p className="text-[11px] text-[#38BDF8] font-medium mb-3 ml-6">기본 수수료 20% 고정 (기타어플 선택 시 직접 수정 가능)</p>
+
+              {/* 배차 스샷 자동 채우기 버튼 */}
+              <input
+                ref={dispatchFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleDispatchScreenshotUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={ocrLoading}
+                onClick={() => dispatchFileInputRef.current?.click()}
+                className="w-full mb-4 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#38BDF8]/20 to-[#8B5CF6]/20 hover:from-[#38BDF8]/30 hover:to-[#8B5CF6]/30 border border-[#38BDF8]/40 text-[#38BDF8] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
+              >
+                <Camera className="w-4 h-4" />
+                {ocrLoading ? 'AI가 배차 스샷 분석 중...' : '📸 배차 스샷으로 자동 채우기'}
+              </button>
+
+              {uncertainFields.length > 0 && (
+                <div className="mb-3 p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-300 text-[11px] font-semibold">
+                  ⚠️ 노란색 테두리 칸은 흐릿해서 확인이 필요합니다.
+                </div>
+              )}
+
               <form onSubmit={handleAddRecord} className="space-y-3.5">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1.5">배차 프로그램 선택</label>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className={`grid grid-cols-3 gap-1.5 rounded-lg ${getUncertainClass('platform')}`}>
                     {PLATFORMS.map(p => (
                       <button
                         key={p.name}
                         type="button"
-                        onClick={() => { setNewPlatform(p.name); setNewFeeRate(p.defaultFee); }}
+                        onClick={() => { setNewPlatform(p.name); setNewFeeRate(p.defaultFee); setUncertainFields(prev => prev.filter(f => f !== 'platform')); }}
                         className={`py-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${newPlatform === p.name ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]' : 'bg-[#0B1120] text-slate-400 border-white/15 hover:border-white/30'}`}
                       >
                         {p.name}
@@ -1704,7 +1863,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">운행 일자</label><input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
+                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">운행 일자</label><input type="date" value={newDate} onChange={(e) => { setNewDate(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'date')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('date')}`} /></div>
 
                 {/* 운행시간 클릭 저장 UI */}
                 <div className="p-3 rounded-xl bg-white/5 border border-white/15 space-y-2">
@@ -1729,7 +1888,7 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div>
                       <span className="block text-[10px] text-slate-400 mb-0.5">출발 시각</span>
-                      <input type="time" value={newStartTime} onChange={(e) => { setNewStartTime(e.target.value); setSelectedDurationMins(null); }} className="w-full px-2.5 py-1.5 rounded-lg text-xs" />
+                      <input type="time" value={newStartTime} onChange={(e) => { setNewStartTime(e.target.value); setSelectedDurationMins(null); }} className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${getUncertainClass('startTime')}`} />
                     </div>
                     <div>
                       <span className="block text-[10px] text-slate-400 mb-0.5">도착 시각</span>
@@ -1739,11 +1898,19 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발지</label><input type="text" placeholder="예: 수원" value={newDeparture} onChange={(e) => setNewDeparture(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착지</label><input type="text" placeholder="예: 부산" value={newDestination} onChange={(e) => setNewDestination(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
+                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발지</label><input type="text" placeholder="예: 수원" value={newDeparture} onChange={(e) => { setNewDeparture(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'departure')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('departure')}`} /></div>
+                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착지</label><input type="text" placeholder="예: 부산" value={newDestination} onChange={(e) => { setNewDestination(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'destination')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('destination')}`} /></div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">탁송료(원)</label><input type="text" placeholder="예: 150,000" value={newGross} onChange={(e) => setNewGross(formatNumberWithComma(e.target.value))} required className="w-full px-3 py-2.5 rounded-lg text-right" /></div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">탁송료(원)</label>
+                    <input type="text" placeholder="예: 150,000" value={newGross} onChange={(e) => { setNewGross(formatNumberWithComma(e.target.value)); setUncertainFields(prev => prev.filter(f => f !== 'grossAmount')); }} required className={`w-full px-3 py-2.5 rounded-lg text-right ${getUncertainClass('grossAmount')}`} />
+                    <div className="flex gap-1 mt-1.5">
+                      <button type="button" onClick={() => adjustNewGross(-5000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">-5천</button>
+                      <button type="button" onClick={() => adjustNewGross(5000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">+5천</button>
+                      <button type="button" onClick={() => adjustNewGross(10000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">+1만</button>
+                    </div>
+                  </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                       수수료(%) {newPlatform !== '기타어플' && <span className="text-[10px] text-slate-400">(20% 고정)</span>}
@@ -1773,11 +1940,25 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 일지 내 경비 인라인 입력 UI */}
+                {/* 일지 내 경비 인라인 입력 UI + 영수증 사진 추가 */}
                 <div className="p-3.5 rounded-xl bg-[#0B1120] border border-[#EC4899]/30 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold text-[#EC4899] flex items-center gap-1.5"><Receipt className="w-4 h-4" /> 이 운행 경비 바로 추가</label>
-                    <span className="text-[10px] text-slate-400">내 경비 / 대납 구분</span>
+                    <input
+                      ref={receiptFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleReceiptPhotoUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={receiptOcrLoading}
+                      onClick={() => receiptFileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-[#EC4899]/20 hover:bg-[#EC4899]/30 border border-[#EC4899]/40 text-[#EC4899] text-[10px] font-extrabold cursor-pointer transition-all"
+                    >
+                      {receiptOcrLoading ? '분석 중...' : '🧾 영수증 사진 추가'}
+                    </button>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {INLINE_EXPENSE_CATEGORIES.map(cat => (
@@ -1794,7 +1975,7 @@ export default function App() {
                   {inlineExpenses.length > 0 && (
                     <div className="space-y-2 pt-1">
                       {inlineExpenses.map(item => (
-                        <div key={item.id} className="p-2.5 rounded-lg bg-white/5 border border-white/10 space-y-2">
+                        <div key={item.id} className={`p-2.5 rounded-lg bg-white/5 border space-y-2 ${item.uncertain ? 'border-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.4)]' : 'border-white/10'}`}>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-bold text-white shrink-0">{item.category}</span>
                             <input
