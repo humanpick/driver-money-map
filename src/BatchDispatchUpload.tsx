@@ -31,6 +31,7 @@ interface ParsedBatchItem {
   tempId: string;
   selected: boolean;
   isDuplicate: boolean;
+  duplicateReason?: string;
   platform: string;
   date: string;
   startTime: string;
@@ -68,23 +69,34 @@ const toNumber = (val: string | number): number => {
   return Number(String(val).replace(/[^0-9]/g, '')) || 0;
 };
 
-const compressListImage = (file: File, maxWidth = 1400, quality = 0.85): Promise<{ base64: string; mimeType: string }> => {
+const compressSmartImage = (
+  file: File,
+  maxWidth = 1400,
+  maxHeight = 2800,
+  quality = 0.84
+): Promise<{ base64: string; mimeType: string }> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const scale = Math.min(1, maxWidth / img.width, maxHeight / img.height);
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           reject(new Error('이미지 캔버스 초기화 실패'));
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve({ base64: canvas.toDataURL('image/jpeg', quality), mimeType: 'image/jpeg' });
+
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        // Vercel 요청 용량 한도(4.5MB) 안전 방어
+        if (dataUrl.length > 2_800_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        }
+        resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
       };
       img.onerror = () => reject(new Error('이미지 로드 실패'));
       img.src = String(reader.result || '');
@@ -94,79 +106,163 @@ const compressListImage = (file: File, maxWidth = 1400, quality = 0.85): Promise
   });
 };
 
+const normalizeLocKey = (str: string) =>
+  str
+    .replace(/\s+/g, '')
+    .replace(/[^가-힣a-zA-Z0-9]/g, '')
+    .slice(0, 4);
+
 export default function BatchDispatchUpload({
   supabase,
   userId,
   existingRecords,
   onBatchSaved,
 }: BatchDispatchUploadProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement null |>(null);
   const [loading, setLoading] = useState(false);
+  const [progressText, setProgressText] = useState('');
   const [saving, setSaving] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [items, setItems] = useState<ParsedBatchItem[]>([]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     e.target.value = '';
-    if (!file) return;
 
     setLoading(true);
+    const collected: ParsedBatchItem[] = [];
+    const errors: string[] = [];
+    const today = getTodayKST();
+
     try {
-      const { base64, mimeType } = await compressListImage(file, 1400, 0.85);
-      const res = await fetch('/api/ocr-parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'dispatch_list', imageBase64: base64, mimeType }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        alert('운행 목록 분석 실패: ' + (json?.error || '서버 오류'));
-        return;
-      }
-
-      const rawItems = Array.isArray(json?.data?.items) ? json.data.items : [];
-      if (rawItems.length === 0) {
-        alert('스샷에서 완료된 운행 기록을 찾지 못했습니다. 목록이 선명하게 나온 스샷으로 다시 시도해 주세요.');
-        return;
-      }
-
-      const today = getTodayKST();
-      const mapped: ParsedBatchItem[] = rawItems.map((raw: any, idx: number) => {
-        const platform = BATCH_PLATFORMS.includes(raw.platform) ? raw.platform : '로지';
-        const date = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : today;
-        const startTime = typeof raw.startTime === 'string' ? raw.startTime : '';
-        const departure = String(raw.departure || '').trim();
-        const destination = String(raw.destination || '').trim();
-        const grossNum = typeof raw.grossAmount === 'number' ? raw.grossAmount : toNumber(raw.grossAmount);
-        const feeRate = platform === '기타어플' ? String(raw.feeRate ?? 20) : '20';
-
-        const isDuplicate = existingRecords.some(
-          (r) => r.date === date && r.departure.trim() === departure && r.grossAmount === grossNum
+      for (let fIdx = 0; fIdx < files.length; fIdx++) {
+        const file = files[fIdx];
+        setProgressText(
+          files.length > 1
+            ? `AI 분석 중... (${fIdx + 1}/${files.length}장)`
+            : 'AI가 콜 스샷 분석 중...'
         );
 
-        return {
-          tempId: `batch_${Date.now()}_${idx}`,
-          selected: !isDuplicate,
-          isDuplicate,
-          platform,
-          date,
-          startTime,
-          departure,
-          destination,
-          grossAmount: grossNum > 0 ? formatComma(grossNum) : '',
-          feeRate,
-          memo: '',
-          uncertainFields: Array.isArray(raw.uncertainFields) ? raw.uncertainFields : [],
-        };
-      });
+        try {
+          const { base64, mimeType } = await compressSmartImage(file);
+          const res = await fetch('/api/ocr-parse', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'dispatch_list', imageBase64: base64, mimeType }),
+          });
 
-      setItems(mapped);
+          const rawText = await res.text();
+          let json: any = null;
+          try {
+            json = JSON.parse(rawText);
+          } catch {
+            errors.push(`${file.name}: 서버 응답 오류 (${res.status})`);
+            continue;
+          }
+
+          if (!res.ok || !json?.ok) {
+            errors.push(`${file.name}: ${json?.error || `오류 (${res.status})`}`);
+            continue;
+          }
+
+          const rawItems = Array.isArray(json?.data?.items) ? json.data.items : [];
+          if (rawItems.length === 0) {
+            errors.push(`${file.name}: 운행 내역을 찾지 못했습니다.`);
+            continue;
+          }
+
+          rawItems.forEach((raw: any, idx: number) => {
+            const platform = BATCH_PLATFORMS.includes(raw.platform) ? raw.platform : '로지';
+            const date =
+              typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+                ? raw.date
+                : today;
+            const startTime = typeof raw.startTime === 'string' ? raw.startTime : '';
+            const departure = String(raw.departure || '').trim();
+            const destination = String(raw.destination || '').trim();
+            const rawGross =
+              typeof raw.grossAmount === 'number' ? raw.grossAmount : toNumber(raw.grossAmount);
+            const grossNum = rawGross > 0 && rawGross < 1000 ? rawGross * 1000 : rawGross;
+            const feeRate = platform === '기타어플' ? String(raw.feeRate ?? 20) : '20';
+            const memo = String(raw.memo || '').trim();
+
+            const depKey = normalizeLocKey(departure);
+            const destKey = normalizeLocKey(destination);
+
+            const existsInDb = existingRecords.some((r) => {
+              if (r.date !== date || r.grossAmount !== grossNum || grossNum <= 0) return false;
+              const rDepKey = normalizeLocKey(r.departure);
+              const rDestKey = normalizeLocKey(r.destination);
+              return (depKey && rDepKey === depKey) || (destKey && rDestKey === destKey);
+            });
+
+            const existsInBatch = collected.some((c) => {
+              const cGross = toNumber(c.grossAmount);
+              if (c.date !== date || cGross !== grossNum || grossNum <= 0) return false;
+              const cDepKey = normalizeLocKey(c.departure);
+              const cDestKey = normalizeLocKey(c.destination);
+              return (depKey && cDepKey === depKey) || (destKey && cDestKey === destKey);
+            });
+
+            const isDuplicate = existsInDb || existsInBatch;
+            const duplicateReason = existsInDb
+              ? '기존 장부 중복 의심'
+              : existsInBatch
+              ? '이번 업로드 내 중복 의심'
+              : undefined;
+
+            const uncertainFields: string[] = Array.isArray(raw.uncertainFields)
+              ? [...raw.uncertainFields]
+              : [];
+            if (!departure && !uncertainFields.includes('departure')) uncertainFields.push('departure');
+            if (!destination && !uncertainFields.includes('destination')) uncertainFields.push('destination');
+            if (grossNum <= 0 && !uncertainFields.includes('grossAmount')) uncertainFields.push('grossAmount');
+
+            collected.push({
+              tempId: `batch_${Date.now()}_${fIdx}_${idx}`,
+              selected: !isDuplicate,
+              isDuplicate,
+              duplicateReason,
+              platform,
+              date,
+              startTime,
+              departure,
+              destination,
+              grossAmount: grossNum > 0 ? formatComma(grossNum) : '',
+              feeRate,
+              memo,
+              uncertainFields,
+            });
+          });
+        } catch (fileErr: any) {
+          errors.push(`${file.name}: ${fileErr?.message || '처리 실패'}`);
+        }
+      }
+
+      if (collected.length === 0) {
+        alert(
+          '운행 목록 분석 실패:\n' +
+            (errors.length > 0
+              ? errors.join('\n')
+              : '스샷에서 운행 기록을 찾지 못했습니다.')
+        );
+        return;
+      }
+
+      setItems(collected);
       setModalOpen(true);
-    } catch (err: any) {
-      alert('운행 목록 처리 중 오류: ' + (err?.message || '알 수 없는 오류'));
+
+      if (errors.length > 0) {
+        alert(
+          `${collected.length}건은 정상 추출되었고, 일부 이미지에서 오류가 있었습니다:\n` +
+            errors.join('\n')
+        );
+      }
     } finally {
       setLoading(false);
+      setProgressText('');
     }
   };
 
@@ -178,6 +274,9 @@ export default function BatchDispatchUpload({
         if (patch.platform && patch.platform !== '기타어플') {
           next.feeRate = '20';
         }
+        // 사용자가 직접 수정한 필드는 uncertain 표시 해제
+        const updatedKeys = Object.keys(patch);
+        next.uncertainFields = item.uncertainFields.filter((f) => !updatedKeys.includes(f));
         return next;
       })
     );
@@ -227,11 +326,13 @@ export default function BatchDispatchUpload({
       return;
     }
 
-    const incomplete = validTargets.find(
+    const incompleteIdx = validTargets.findIndex(
       (i) => !i.date || !i.departure.trim() || !i.destination.trim() || toNumber(i.grossAmount) <= 0
     );
-    if (incomplete) {
-      alert('선택된 항목 중 일자·출발지·도착지·탁송료가 비어 있는 건이 있습니다. 확인 후 다시 눌러주세요.');
+    if (incompleteIdx !== -1) {
+      alert(
+        `선택된 항목 중 ${incompleteIdx + 1}번째 건의 일자·출발지·도착지·탁송료가 비어 있습니다. 노란색 칸을 채운 뒤 다시 눌러주세요.`
+      );
       return;
     }
 
@@ -315,12 +416,18 @@ export default function BatchDispatchUpload({
     }
   };
 
+  const getFieldRing = (item: ParsedBatchItem, field: string) =>
+    item.uncertainFields.includes(field)
+      ? 'ring-2 ring-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.5)]'
+      : '';
+
   return (
     <>
       <input
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         onChange={handleFileChange}
         className="hidden"
       />
@@ -330,8 +437,8 @@ export default function BatchDispatchUpload({
         onClick={() => fileInputRef.current?.click()}
         className="w-full mb-4 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6]/20 to-[#EC4899]/20 hover:from-[#8B5CF6]/30 hover:to-[#EC4899]/30 border border-[#EC4899]/40 text-[#F472B6] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
       >
-        <Layers className="w-4 h-4" />
-        {loading ? 'AI가 운행 완료 목록 분석 중...' : '📚 운행 목록 일괄 업로드 (스샷 1장)'}
+        <Layers className="w-4 h-4"/>
+        {loading ? progressText || 'AI가 콜 스샷 분석 중...' : '📚 콜 스샷 일괄 업로드 (1장~여러 장)'}
       </button>
 
       {modalOpen && (
@@ -346,11 +453,11 @@ export default function BatchDispatchUpload({
             <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[#EC4899]" />
+                  <Layers className="w-4 h-4 text-[#EC4899]"/>
                   운행 목록 일괄 등록 미리보기 ({items.length}건 추출)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  중복 의심 건은 자동으로 체크 해제됩니다. 틀린 칸만 수정하고 일괄 등록을 눌러주세요.
+                  중복 의심 건은 자동 체크 해제됩니다. 노란색 칸만 확인·수정하고 일괄 등록을 눌러주세요.
                 </p>
               </div>
               <button
@@ -359,7 +466,7 @@ export default function BatchDispatchUpload({
                 onClick={() => setModalOpen(false)}
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5"/>
               </button>
             </div>
 
@@ -413,12 +520,12 @@ export default function BatchDispatchUpload({
                           <span className="text-xs font-extrabold text-white">#{idx + 1}</span>
                           {item.isDuplicate && (
                             <span className="px-2 py-0.5 rounded bg-[#EC4899] text-white text-[10px] font-extrabold flex items-center gap-1">
-                              <AlertTriangle className="w-3 h-3" /> 기존 장부 중복 의심
+                              <AlertTriangle className="w-3 h-3"/> {item.duplicateReason || '중복 의심'}
                             </span>
                           )}
                           {hasUncertain && (
                             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-bold">
-                              ⚠️ 인식 확인 필요
+                              ⚠️ 확인 필요
                             </span>
                           )}
                         </div>
@@ -428,7 +535,7 @@ export default function BatchDispatchUpload({
                           className="text-slate-400 hover:text-[#EC4899] p-1 cursor-pointer"
                           title="이 행 삭제"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-4 h-4"/>
                         </button>
                       </div>
 
@@ -438,7 +545,7 @@ export default function BatchDispatchUpload({
                           <select
                             value={item.platform}
                             onChange={(e) => updateItem(item.tempId, { platform: e.target.value })}
-                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'platform')}`}
                           >
                             {BATCH_PLATFORMS.map((p) => (
                               <option key={p} value={p}>
@@ -453,7 +560,7 @@ export default function BatchDispatchUpload({
                             type="date"
                             value={item.date}
                             onChange={(e) => updateItem(item.tempId, { date: e.target.value })}
-                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'date')}`}
                           />
                         </div>
                         <div>
@@ -462,7 +569,7 @@ export default function BatchDispatchUpload({
                             type="time"
                             value={item.startTime}
                             onChange={(e) => updateItem(item.tempId, { startTime: e.target.value })}
-                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'startTime')}`}
                           />
                         </div>
                         <div>
@@ -474,7 +581,7 @@ export default function BatchDispatchUpload({
                               updateItem(item.tempId, { grossAmount: formatComma(e.target.value) })
                             }
                             placeholder="150,000"
-                            className="w-full px-2 py-1.5 rounded-lg text-xs text-right"
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs text-right ${getFieldRing(item, 'grossAmount')}`}
                           />
                         </div>
                       </div>
@@ -486,8 +593,8 @@ export default function BatchDispatchUpload({
                             type="text"
                             value={item.departure}
                             onChange={(e) => updateItem(item.tempId, { departure: e.target.value })}
-                            placeholder="출발지"
-                            className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                            placeholder="출발지 입력"
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'departure')}`}
                           />
                         </div>
                         <div>
@@ -496,12 +603,12 @@ export default function BatchDispatchUpload({
                             type="text"
                             value={item.destination}
                             onChange={(e) => updateItem(item.tempId, { destination: e.target.value })}
-                            placeholder="도착지"
-                            className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                            placeholder="도착지 입력"
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'destination')}`}
                           />
                         </div>
                         <div>
-                          <span className="block text-[10px] text-slate-400 mb-0.5">메모 (선택)</span>
+                          <span className="block text-[10px] text-slate-400 mb-0.5">메모 (자동 요약)</span>
                           <input
                             type="text"
                             value={item.memo}
@@ -523,7 +630,7 @@ export default function BatchDispatchUpload({
                 onClick={addBlankRow}
                 className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <PlusCircle className="w-4 h-4" /> 행 추가
+                <PlusCircle className="w-4 h-4"/> 행 추가
               </button>
               <button
                 type="button"
@@ -539,7 +646,7 @@ export default function BatchDispatchUpload({
                 onClick={handleSaveBatch}
                 className="flex-1 py-2.5 hp-primary-btn rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4"/>
                 {saving ? 'DB 일괄 저장 중...' : `선택 ${selectedItems.length}건 일괄 등록하기`}
               </button>
             </div>
