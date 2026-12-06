@@ -44,13 +44,13 @@ export default async function handler(req: any, res: any) {
   "uncertainFields": ["확신이 낮은 필드명 배열: platform, date, startTime, departure, destination, grossAmount 중 선택"]
 }`;
     } else if (mode === 'receipt') {
-      prompt = `너는 한국 탁송 기사의 경비 영수증(주유, 하이패스/톨비, 식대, 대중교통/복귀교통비) 분석기다.
+      prompt = `너는 한국 탁송 기사의 경비 영수증(주유, 하이패스/톨비, 식대, 대중교통/교통비) 분석기다.
 이미지에서 아래 항목을 추출해 반드시 순수 JSON 객체만 반환해라(마크다운 코드블록 금지).
 {
-  "category": "주유비" | "톨비" | "식대" | "복귀교통비",
+  "category": "주유비" | "톨비" | "식대" | "교통비",
   "amount": 숫자(총 결제금액 정수, 콤마 제외, 모르면 0),
   "paymentMethod": "카드" | "현금",
-  "suggestedCostType": "ADVANCE" (주유비·톨비 등 고객 대납 청구 성격) | "SELF" (식대·복귀교통비 등 기사 본인 경비),
+  "suggestedCostType": "ADVANCE" (주유비·톨비 등 고객 대납 청구 성격) | "SELF" (식대·교통비 등 기사 본인 경비),
   "uncertainFields": ["확신이 낮은 필드명 배열: category, amount, paymentMethod 중 선택"]
 }`;
     } else if (mode === 'dispatch_list') {
@@ -103,7 +103,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\$/i, '').trim();
     const parsed = JSON.parse(cleaned);
 
     return res.status(200).json({ ok: true, data: parsed });
