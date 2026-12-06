@@ -92,7 +92,6 @@ const compressSmartImage = (
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        // Vercel 요청 용량 한도(4.5MB) 안전 방어
         if (dataUrl.length > 2_800_000) {
           dataUrl = canvas.toDataURL('image/jpeg', 0.65);
         }
@@ -118,7 +117,7 @@ export default function BatchDispatchUpload({
   existingRecords,
   onBatchSaved,
 }: BatchDispatchUploadProps) {
-  const fileInputRef = useRef<HTMLInputElement null |>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -195,7 +194,7 @@ export default function BatchDispatchUpload({
               if (r.date !== date || r.grossAmount !== grossNum || grossNum <= 0) return false;
               const rDepKey = normalizeLocKey(r.departure);
               const rDestKey = normalizeLocKey(r.destination);
-              return (depKey && rDepKey === depKey) || (destKey && rDestKey === destKey);
+              return Boolean((depKey && rDepKey === depKey) || (destKey && rDestKey === destKey));
             });
 
             const existsInBatch = collected.some((c) => {
@@ -203,7 +202,7 @@ export default function BatchDispatchUpload({
               if (c.date !== date || cGross !== grossNum || grossNum <= 0) return false;
               const cDepKey = normalizeLocKey(c.departure);
               const cDestKey = normalizeLocKey(c.destination);
-              return (depKey && cDepKey === depKey) || (destKey && cDestKey === destKey);
+              return Boolean((depKey && cDepKey === depKey) || (destKey && cDestKey === destKey));
             });
 
             const isDuplicate = existsInDb || existsInBatch;
@@ -274,7 +273,6 @@ export default function BatchDispatchUpload({
         if (patch.platform && patch.platform !== '기타어플') {
           next.feeRate = '20';
         }
-        // 사용자가 직접 수정한 필드는 uncertain 표시 해제
         const updatedKeys = Object.keys(patch);
         next.uncertainFields = item.uncertainFields.filter((f) => !updatedKeys.includes(f));
         return next;
@@ -437,7 +435,7 @@ export default function BatchDispatchUpload({
         onClick={() => fileInputRef.current?.click()}
         className="w-full mb-4 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6]/20 to-[#EC4899]/20 hover:from-[#8B5CF6]/30 hover:to-[#EC4899]/30 border border-[#EC4899]/40 text-[#F472B6] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
       >
-        <Layers className="w-4 h-4"/>
+        <Layers className="w-4 h-4" />
         {loading ? progressText || 'AI가 콜 스샷 분석 중...' : '📚 콜 스샷 일괄 업로드 (1장~여러 장)'}
       </button>
 
@@ -453,7 +451,7 @@ export default function BatchDispatchUpload({
             <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[#EC4899]"/>
+                  <Layers className="w-4 h-4 text-[#EC4899]" />
                   운행 목록 일괄 등록 미리보기 ({items.length}건 추출)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
@@ -466,7 +464,7 @@ export default function BatchDispatchUpload({
                 onClick={() => setModalOpen(false)}
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
-                <X className="w-5 h-5"/>
+                <X className="w-5 h-5" />
               </button>
             </div>
 
@@ -520,7 +518,7 @@ export default function BatchDispatchUpload({
                           <span className="text-xs font-extrabold text-white">#{idx + 1}</span>
                           {item.isDuplicate && (
                             <span className="px-2 py-0.5 rounded bg-[#EC4899] text-white text-[10px] font-extrabold flex items-center gap-1">
-                              <AlertTriangle className="w-3 h-3"/> {item.duplicateReason || '중복 의심'}
+                              <AlertTriangle className="w-3 h-3" /> {item.duplicateReason || '중복 의심'}
                             </span>
                           )}
                           {hasUncertain && (
@@ -535,7 +533,7 @@ export default function BatchDispatchUpload({
                           className="text-slate-400 hover:text-[#EC4899] p-1 cursor-pointer"
                           title="이 행 삭제"
                         >
-                          <Trash2 className="w-4 h-4"/>
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
 
@@ -630,7 +628,7 @@ export default function BatchDispatchUpload({
                 onClick={addBlankRow}
                 className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <PlusCircle className="w-4 h-4"/> 행 추가
+                <PlusCircle className="w-4 h-4" /> 행 추가
               </button>
               <button
                 type="button"
@@ -646,7 +644,7 @@ export default function BatchDispatchUpload({
                 onClick={handleSaveBatch}
                 className="flex-1 py-2.5 hp-primary-btn rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <CheckCircle2 className="w-4 h-4"/>
+                <CheckCircle2 className="w-4 h-4" />
                 {saving ? 'DB 일괄 저장 중...' : `선택 ${selectedItems.length}건 일괄 등록하기`}
               </button>
             </div>
