@@ -7,14 +7,14 @@ import {
   Copy, Car, Filter, RotateCcw, CalendarDays, ShieldCheck, ChevronRight, Smartphone,
   Fuel, AlertTriangle, MessageSquare, Check, Edit2, Coins, Sparkles, Phone,
   RefreshCw, UserX, ShieldAlert, BarChart3, Megaphone, Users, Download,
-  Award, Crown, BookmarkPlus, Radio, Send, Building2, Info, Map, Target, Navigation, Search, PieChart, Activity, ChevronLeft
+  Award, Crown, BookmarkPlus, Radio, Send, Building2, Info, Map, Target, Navigation, Search, PieChart, Activity, ChevronLeft, Camera
 } from 'lucide-react';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-const APP_VERSION = '1.0.25';
+const APP_VERSION = '1.0.27-test';
 const ADMIN_DEFAULT_EMAIL = 'beat4989@naver.com';
 const ADMIN_DEFAULT_NAME = '김탁송';
 const ADMIN_DEFAULT_PHONE = '01091417586';
@@ -33,6 +33,71 @@ const PLATFORMS = [
 const EXPENSE_PLATFORMS = ['공통', ...PLATFORMS.map(p => p.name)];
 const OFF_DAY_PRESETS = ['정기 휴무', '차량 정비/검사', '병원/개인용무', '가족 행사', '우천/기상악화', '컨디션 휴식'];
 const WEEKDAY_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
+
+const DURATION_CHIPS = [
+  { label: '30분', mins: 30 },
+  { label: '1시간', mins: 60 },
+  { label: '1시간 30분', mins: 90 },
+  { label: '2시간', mins: 120 },
+  { label: '3시간+', mins: 180 },
+];
+
+const INLINE_EXPENSE_CATEGORIES = [
+  { label: '주유비', icon: '⛽' },
+  { label: '톨비', icon: '🛣️' },
+  { label: '식대', icon: '🍚' },
+  { label: '복귀교통비', icon: '🚌' },
+];
+
+interface InlineExpenseItem {
+  id: string;
+  category: string;
+  amount: string;
+  costType: 'SELF' | 'ADVANCE';
+  paymentMethod: '카드' | '현금';
+  uncertain?: boolean;
+}
+
+const compressImageToBase64 = (file: File, maxWidth = 1024, quality = 0.8): Promise<{ base64: string; mimeType: string }> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('이미지 캔버스 초기화 실패'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
+      };
+      img.onerror = () => reject(new Error('이미지 로드 실패'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('파일 읽기 실패'));
+    reader.readAsDataURL(file);
+  });
+};
+
+const getNowTimeKST = () => {
+  const now = new Date();
+  const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  return kst.toISOString().substring(11, 16);
+};
+
+const addMinutesToTime = (timeStr: string, mins: number) => {
+  const [h, m] = (timeStr || getNowTimeKST()).split(':').map(Number);
+  const totalMins = (h * 60 + m + mins) % (24 * 60);
+  const nh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const nm = String(totalMins % 60).padStart(2, '0');
+  return `${nh}:${nm}`;
+};
 
 const getTodayKST = () => {
   const now = new Date();
@@ -75,7 +140,6 @@ const formatPhoneNumber = (val: string) => {
   return num;
 };
 
-// 구버전 캐시 완전 삭제 후 강제 새로고침
 const forceClearAndReload = async () => {
   try {
     if ('caches' in window) {
@@ -90,9 +154,6 @@ const forceClearAndReload = async () => {
   window.location.reload();
 };
 
-// 서버의 version.json과 현재 앱 버전이 다를 때만 캐시를 지우고 새로고침
-// 같은 버전으로 자동 새로고침은 최대 2번까지 시도 (무한 새로고침 방지)
-// 2번 모두 실패하면 'stale'을 돌려주고, 화면에 "업데이트" 버튼을 띄움
 const MAX_AUTO_RELOAD = 2;
 const checkServerVersion = async (): Promise<'latest' | 'reloading' | 'stale' | 'unknown'> => {
   try {
@@ -167,7 +228,6 @@ const TRADE_CENTERS = [
   { id: '18', name: '전주 월드컵매매단지', tier: 'B', region: '호남권', addr: '전북 전주시 덕진구 온고을로 860', desc: '전북권 핵심 거점.' }
 ];
 
-// 고정 탁송 경매일 데이터 (시/도 포함 정확한 지도 검색용 주소 반영)
 const AUCTION_SCHEDULES = [
   { day: '월요일', hex: '#38BDF8', locations: [
     { name: '안성 롯데렌탈', tier: 'S', addr: '경기도 안성시 공도읍 내가천리 12', tag: '롯데' },
@@ -208,11 +268,8 @@ export default function App() {
   useEffect(() => { if (needRefresh) updateServiceWorker(true); }, [needRefresh, updateServiceWorker]);
 
   const forceUpdateChannelRef = useRef<any>(null);
-  // 자동 새로고침이 모두 실패했을 때만 화면 상단에 "업데이트" 버튼을 띄움
   const [updateStuck, setUpdateStuck] = useState(false);
 
-  // [강제 업데이트 1번 + 무한 새로고침 방지 안전장치] version.json 자동 감지
-  // 앱을 열 때, 다시 화면에 띄울 때, 켜 둔 채로 30분마다 확인
   useEffect(() => {
     const runCheck = async () => {
       try { await swRegistrationRef.current?.update(); } catch (e) {}
@@ -232,9 +289,6 @@ export default function App() {
     };
   }, []);
 
-  // [강제 업데이트 2번] 관제탑 실시간 업데이트 신호 수신
-  // 이 채널은 누구나 신호를 보낼 수 있으므로, 신호를 받으면 바로 새로고침하지 않고
-  // 서버의 version.json이 실제로 새 버전일 때만 새로고침함 (장난 신호로 반복 새로고침 방지)
   useEffect(() => {
     const channel = supabase
       .channel('app-force-update')
@@ -294,7 +348,6 @@ export default function App() {
   const [adminSelectedUser, setAdminSelectedUser] = useState<MemberProfile | null>(null);
   const [adminSelectedUserRecords, setAdminSelectedUserRecords] = useState<DrivingRecord[]>([]);
 
-  // 관제탑 회원 정보 수정 팝업 상태
   const [editingMember, setEditingMember] = useState<MemberProfile | null>(null);
   const [editMemberName, setEditMemberName] = useState('');
   const [editMemberPhone, setEditMemberPhone] = useState('');
@@ -306,6 +359,8 @@ export default function App() {
   const [actionRecordId, setActionRecordId] = useState<string | null>(null);
   
   const [editDate, setEditDate] = useState('');
+  const [editStartTime, setEditStartTime] = useState('');
+  const [editEndTime, setEditEndTime] = useState('');
   const [editPlatform, setEditPlatform] = useState('로지');
   const [editFeeRate, setEditFeeRate] = useState('20');
   const [editDeparture, setEditDeparture] = useState(''); const [editDestination, setEditDestination] = useState('');
@@ -323,7 +378,6 @@ export default function App() {
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [lastDeletedRecords, setLastDeletedRecords] = useState<DrivingRecord[]>([]);
   const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
-  // 계정별 데이터는 로그인 후 fetchUserData에서 불러옴 (이전 계정 데이터가 섞이지 않도록 기본값으로 시작)
   const [offDays, setOffDays] = useState<Record<string, string>>({});
   const [offDayModalDate, setOffDayModalDate] = useState<string | null>(null);
   const [offDayReasonInput, setOffDayReasonInput] = useState<string>('정기 휴무');
@@ -335,7 +389,6 @@ export default function App() {
     setOffDays(nextOffDays);
     localStorage.setItem('jundriver_off_days_v1', JSON.stringify(nextOffDays));
     if (session?.user?.id) {
-      // supabase 요청은 await(또는 then) 해야 실제로 전송됨. 전에는 이 줄이 실행되지 않아 휴무가 기기에만 저장됐음
       supabase.from('profiles').update({ off_days: nextOffDays }).eq('id', session.user.id)
         .then(({ error }) => { if (error) alert('휴무 저장 실패: ' + error.message); });
     }
@@ -414,6 +467,7 @@ export default function App() {
   const [newDate, setNewDate] = useState<string>(() => getTodayKST());
   const [newPlatform, setNewPlatform] = useState<string>('로지');
   const [newStartTime, setNewStartTime] = useState(''); const [newEndTime, setNewEndTime] = useState('');
+  const [selectedDurationMins, setSelectedDurationMins] = useState<number | null>(null);
   const [newDeparture, setNewDeparture] = useState('');
   const [newDestination, setNewDestination] = useState('');
   const [newGross, setNewGross] = useState('');
@@ -421,7 +475,130 @@ export default function App() {
   const [newFuel, setNewFuel] = useState(''); const [newExtraExpense, setNewExtraExpense] = useState(''); const [newTip, setNewTip] = useState('');
   const [newMemo, setNewMemo] = useState('');
   const [newPaymentMethod, setNewPaymentMethod] = useState<'현금' | '카드'>('현금');
+  const [inlineExpenses, setInlineExpenses] = useState<InlineExpenseItem[]>([]);
   const [recordSaving, setRecordSaving] = useState(false);
+
+  // OCR 스샷/영수증 상태
+  const dispatchFileInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [receiptOcrLoading, setReceiptOcrLoading] = useState(false);
+  const [uncertainFields, setUncertainFields] = useState<string[]>([]);
+
+  const handleDispatchScreenshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setOcrLoading(true);
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file, 1024, 0.8);
+      const res = await fetch('/api/ocr-parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'dispatch', imageBase64: base64, mimeType }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        alert('스샷 분석 실패: ' + (json?.error || '서버 오류'));
+        return;
+      }
+      const d = json.data;
+      if (d.platform) setNewPlatform(d.platform);
+      if (d.date) setNewDate(d.date);
+      if (d.startTime) setNewStartTime(d.startTime);
+      if (d.departure) setNewDeparture(d.departure);
+      if (d.destination) setNewDestination(d.destination);
+      if (typeof d.grossAmount === 'number' && d.grossAmount > 0) {
+        setNewGross(formatNumberWithComma(d.grossAmount));
+      }
+      if (typeof d.feeRate === 'number') {
+        setNewFeeRate(String(d.feeRate));
+      }
+      setUncertainFields(Array.isArray(d.uncertainFields) ? d.uncertainFields : []);
+      alert('배차 스샷 내용을 불러왔습니다. 노란색 표시 칸만 한 번 확인해 주세요!');
+    } catch (err: any) {
+      alert('스샷 처리 중 오류: ' + (err?.message || '알 수 없는 오류'));
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const handleReceiptPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReceiptOcrLoading(true);
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file, 1024, 0.8);
+      const res = await fetch('/api/ocr-parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'receipt', imageBase64: base64, mimeType }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        alert('영수증 분석 실패: ' + (json?.error || '서버 오류'));
+        return;
+      }
+      const d = json.data;
+      setInlineExpenses(prev => [
+        ...prev,
+        {
+          id: `inexp_ocr_${Date.now()}`,
+          category: d.category || '주유비',
+          amount: d.amount > 0 ? formatNumberWithComma(d.amount) : '',
+          costType: d.suggestedCostType === 'SELF' ? 'SELF' : 'ADVANCE',
+          paymentMethod: d.paymentMethod === '현금' ? '현금' : '카드',
+          uncertain: Array.isArray(d.uncertainFields) && d.uncertainFields.length > 0,
+        },
+      ]);
+      alert(`영수증(${d.category} ${d.amount > 0 ? d.amount.toLocaleString() + '원' : ''})이 아래 경비 목록에 추가되었습니다!`);
+    } catch (err: any) {
+      alert('영수증 처리 중 오류: ' + (err?.message || '알 수 없는 오류'));
+    } finally {
+      setReceiptOcrLoading(false);
+    }
+  };
+
+  const adjustNewGross = (delta: number) => {
+    const current = cleanNumber(newGross);
+    const next = Math.max(0, current + delta);
+    setNewGross(next > 0 ? formatNumberWithComma(next) : '');
+    setUncertainFields(prev => prev.filter(f => f !== 'grossAmount'));
+  };
+
+  const getUncertainClass = (field: string) =>
+    uncertainFields.includes(field)
+      ? 'ring-2 ring-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.5)]'
+      : '';
+
+  const handleClickDurationChip = (mins: number) => {
+    setSelectedDurationMins(mins);
+    const start = newStartTime || getNowTimeKST();
+    setNewStartTime(start);
+    setNewEndTime(addMinutesToTime(start, mins));
+  };
+
+  const handleAddInlineExpense = (category: string) => {
+    setInlineExpenses(prev => [
+      ...prev,
+      {
+        id: `inexp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        category,
+        amount: '',
+        costType: category === '주유비' ? 'ADVANCE' : 'SELF',
+        paymentMethod: '카드',
+      },
+    ]);
+  };
+
+  const handleUpdateInlineExpense = (id: string, patch: Partial<InlineExpenseItem>) => {
+    setInlineExpenses(prev => prev.map(item => (item.id === id ? { ...item, ...patch, uncertain: false } : item)));
+  };
+
+  const handleRemoveInlineExpense = (id: string) => {
+    setInlineExpenses(prev => prev.filter(item => item.id !== id));
+  };
   
   const [expCategory, setExpCategory] = useState('대중교통'); const [expPlatform, setExpPlatform] = useState('공통');
   const [expAmount, setExpAmount] = useState(''); const [expMemo, setExpMemo] = useState('');
@@ -447,7 +624,6 @@ export default function App() {
     await supabase.from('profiles').update(partial).eq('id', userId);
   };
 
-  // 현재 계정 데이터를 다 불러온 뒤에만 기기에 저장 (초기화 중 빈 값으로 덮어쓰지 않도록)
   useEffect(() => { if (cloudSettingsLoadedRef.current) localStorage.setItem('jundriver_accounts_v2', JSON.stringify(accounts)); }, [accounts]);
   useEffect(() => { if (cloudSettingsLoadedRef.current) localStorage.setItem('jundriver_monthly_fixed_v1', JSON.stringify(monthlyFixedItems)); }, [monthlyFixedItems]);
 
@@ -477,7 +653,6 @@ export default function App() {
     }
   };
 
-  // 계정이 바뀌거나 로그아웃할 때 이전 계정의 화면 데이터를 모두 비움
   const resetUserScopedState = () => {
     cloudSettingsLoadedRef.current = false;
     setRecords([]); setExpenses([]);
@@ -502,7 +677,6 @@ export default function App() {
         ? 'approved'
         : (profile?.approval_status || userMeta?.approval_status || 'approved');
 
-    // 클라우드 값이 우선. 기기 저장값은 같은 계정이 저장한 경우에만 대체값으로 사용
     const localOwner = localStorage.getItem(LOCAL_OWNER_KEY);
     const readLocal = (key: string) => {
       if (localOwner !== userId) return null;
@@ -579,7 +753,6 @@ export default function App() {
   };
 
   const fetchAdminData = async () => {
-    // Supabase는 한 번에 최대 1,000행만 돌려주므로 1,000행씩 나눠서 끝까지 가져옴
     const fetchAllRows = async (table: string, orderColumn: string, ascending: boolean) => {
       const pageSize = 1000;
       const rows: any[] = [];
@@ -591,7 +764,6 @@ export default function App() {
       }
       return rows;
     };
-    // 페이지가 겹치거나 빠지지 않도록 고유한 id 순으로 가져옴 (화면 정렬은 관리자 정렬 옵션이 담당)
     const profiles = await fetchAllRows('profiles', 'id', true);
     const allRecs = await fetchAllRows('driving_records', 'id', true);
     const currentMonthStr = getTodayKST().substring(0, 7);
@@ -632,7 +804,7 @@ export default function App() {
     }
   };
 
-    const fetchDriverNotices = async () => {
+  const fetchDriverNotices = async () => {
     const { data, error } = await supabase
       .from('driver_notices')
       .select('*')
@@ -712,7 +884,6 @@ export default function App() {
   useEffect(() => {
     fetchNotices();
     fetchDriverNotices();
-    // 계정이 실제로 바뀔 때만 초기화 후 다시 불러옴 (토큰 갱신 때마다 다시 불러오지 않음)
     const handleSession = (s: any) => {
       setSession(s);
       const uid = s?.user?.id || null;
@@ -740,7 +911,6 @@ export default function App() {
     if (!agreePrivacy) { setAuthError('[필수] 개인정보 수집 및 이용에 동의해 주세요.'); setAuthLoading(false); return; }
     if (!trimmedName || cleanPhone.length < 10) { setAuthError('이름과 휴대폰 번호를 정확히 입력해 주세요.'); setAuthLoading(false); return; }
 
-    // 전화번호 중복 가입 차단 (승인 대기 및 기존 가입 번호 모두 차단)
     const { data: phoneExists, error: phoneCheckErr } = await supabase.rpc('check_phone_exists', {
       p_phone: cleanPhone,
     });
@@ -809,15 +979,49 @@ export default function App() {
 
   const handleAddRecord = async (e: React.FormEvent) => {
     e.preventDefault(); if (!session || recordSaving) return;
-    setRecordSaving(true);
     const gross = cleanNumber(newGross);
+
+    // 동일 날짜 + 출발지 + 금액 중복 등록 방지 체크
+    const duplicate = records.find(
+      r => r.date === newDate && r.departure.trim() === newDeparture.trim() && r.grossAmount === gross
+    );
+    if (duplicate) {
+      if (!window.confirm(`⚠️ ${newDate}에 동일한 배차 기록(${newDeparture} · ${gross.toLocaleString()}원)이 이미 있습니다.\n그래도 등록할까요?`)) {
+        return;
+      }
+    }
+
+    setRecordSaving(true);
     const feeRate = newPlatform === '기타어플' ? cleanNumber(newFeeRate) : 20;
-    const fuel = cleanNumber(newFuel);
-    const extraExp = cleanNumber(newExtraExpense); const tip = cleanNumber(newTip);
-    const net = gross - (gross * (feeRate / 100)) + tip; const claimTotal = gross + fuel + extraExp;
+
+    const advanceFuelSum = inlineExpenses
+      .filter(i => i.costType === 'ADVANCE' && i.category === '주유비')
+      .reduce((s, i) => s + cleanNumber(i.amount), 0);
+    const advanceOtherSum = inlineExpenses
+      .filter(i => i.costType === 'ADVANCE' && i.category !== '주유비')
+      .reduce((s, i) => s + cleanNumber(i.amount), 0);
+
+    const fuel = cleanNumber(newFuel) + advanceFuelSum;
+    const extraExp = cleanNumber(newExtraExpense) + advanceOtherSum;
+    const tip = cleanNumber(newTip);
+    const net = gross - (gross * (feeRate / 100)) + tip;
+    const claimTotal = gross + fuel + extraExp;
     const recordId = 'rec_' + Date.now().toString();
-    const payload: any = { id: recordId, user_id: session.user.id, date: newDate, start_time: newStartTime || '-', end_time: newEndTime || '-', departure: newDeparture, destination: newDestination, gross_amount: gross, fee_rate: feeRate, fuel_amount: fuel, extra_expense_amount: extraExp, tip_amount: tip, is_gross_paid: false, is_expense_paid: false, net_amount: Math.round(net), total_claim_amount: Math.round(claimTotal), payment_method: newPaymentMethod, platform: newPlatform, memo: newMemo.trim() };
-    const newRecord: DrivingRecord = { ...payload, startTime: payload.start_time, endTime: payload.end_time, grossAmount: gross, feeRate, fuelAmount: fuel, extraExpenseAmount: extraExp, tipAmount: tip, isGrossPaid: false, isExpensePaid: false, netAmount: Math.round(net), totalClaimAmount: Math.round(claimTotal), paymentMethod: newPaymentMethod, platform: newPlatform, memo: newMemo.trim() };
+    const payload: any = {
+      id: recordId, user_id: session.user.id, date: newDate,
+      start_time: newStartTime || '-', end_time: newEndTime || '-',
+      departure: newDeparture, destination: newDestination,
+      gross_amount: gross, fee_rate: feeRate, fuel_amount: fuel, extra_expense_amount: extraExp,
+      tip_amount: tip, is_gross_paid: false, is_expense_paid: false,
+      net_amount: Math.round(net), total_claim_amount: Math.round(claimTotal),
+      payment_method: newPaymentMethod, platform: newPlatform, memo: newMemo.trim()
+    };
+    const newRecord: DrivingRecord = {
+      ...payload, startTime: payload.start_time, endTime: payload.end_time,
+      grossAmount: gross, feeRate, fuelAmount: fuel, extraExpenseAmount: extraExp, tipAmount: tip,
+      isGrossPaid: false, isExpensePaid: false, netAmount: Math.round(net), totalClaimAmount: Math.round(claimTotal),
+      paymentMethod: newPaymentMethod, platform: newPlatform, memo: newMemo.trim()
+    };
     
     let { error } = await supabase.from('driving_records').insert([payload]);
     if (error && (error.message.includes('payment_method') || error.message.includes('platform') || error.message.includes('memo') || error.message.includes('column'))) {
@@ -829,14 +1033,37 @@ export default function App() {
       error = retry.error;
     }
 
-    setRecordSaving(false);
-
     if (error) {
+      setRecordSaving(false);
       alert('운행 일지 저장 실패: ' + error.message + '\n(Supabase 테이블 컬럼 또는 권한 설정을 확인해 주세요)');
       return;
     }
+
+    const selfItems = inlineExpenses.filter(i => i.costType === 'SELF' && cleanNumber(i.amount) > 0);
+    if (selfItems.length > 0) {
+      const expPayloads = selfItems.map((item, idx) => ({
+        id: `exp_inline_${Date.now()}_${idx}`,
+        user_id: session.user.id,
+        date: newDate,
+        category: item.category === '복귀교통비' ? '대중교통' : item.category,
+        amount: cleanNumber(item.amount),
+        memo: `${newDeparture}→${newDestination} (${item.paymentMethod})`,
+        platform: newPlatform,
+      }));
+      let { error: expErr } = await supabase.from('expenses').insert(expPayloads);
+      if (expErr && expErr.message.includes('platform')) {
+        const fbExp = expPayloads.map(({ platform, ...rest }) => rest);
+        await supabase.from('expenses').insert(fbExp);
+      }
+      const addedExps: ExpenseRecord[] = expPayloads.map(ep => ({
+        id: ep.id, date: ep.date, category: ep.category, amount: ep.amount, memo: ep.memo, platform: ep.platform,
+      }));
+      const nextExps = [...expenses, ...addedExps].sort((a, b) => a.date.localeCompare(b.date));
+      setExpenses(nextExps);
+    }
+
+    setRecordSaving(false);
     
-    // 수익 마일스톤(100만 원 단위 돌파) 축하 알림 체크
     const recMonth = newDate.substring(0, 7);
     const prevMonthNet = records.filter(r => r.date.startsWith(recMonth)).reduce((s, r) => s + r.netAmount, 0);
     const nextMonthNet = prevMonthNet + Math.round(net);
@@ -851,7 +1078,10 @@ export default function App() {
 
     const updated = [newRecord, ...records]; updated.sort((a, b) => a.date.localeCompare(b.date)); setRecords(updated);
     const [y, m] = newDate.split('-'); setCurrentCalDate(new Date(Number(y), Number(m) - 1, 1));
+    setNewStartTime(''); setNewEndTime(''); setSelectedDurationMins(null);
     setNewDeparture(''); setNewDestination(''); setNewGross(''); setNewFuel(''); setNewExtraExpense(''); setNewTip(''); setNewMemo(''); setNewPaymentMethod('현금');
+    setInlineExpenses([]);
+    setUncertainFields([]);
   };
 
   const toggleGrossPaid = async (id: string) => {
@@ -913,7 +1143,10 @@ export default function App() {
   };
 
   const handleOpenEditModal = (r: DrivingRecord) => {
-    setEditingRecord(r); setEditDate(r.date); setEditPlatform(r.platform || '로지'); setEditFeeRate(String(r.feeRate ?? 20));
+    setEditingRecord(r); setEditDate(r.date);
+    setEditStartTime(r.startTime && r.startTime !== '-' ? r.startTime : '');
+    setEditEndTime(r.endTime && r.endTime !== '-' ? r.endTime : '');
+    setEditPlatform(r.platform || '로지'); setEditFeeRate(String(r.feeRate ?? 20));
     setEditDeparture(r.departure); setEditDestination(r.destination); setEditGross(formatNumberWithComma(r.grossAmount));
     setEditFuel(formatNumberWithComma(r.fuelAmount)); setEditExtra(formatNumberWithComma(r.extraExpenseAmount));
     setEditTip(formatNumberWithComma(r.tipAmount)); setEditMemo(r.memo || ''); setEditPaymentMethod(r.paymentMethod || '현금');
@@ -925,7 +1158,13 @@ export default function App() {
     const feeRate = editPlatform === '기타어플' ? cleanNumber(editFeeRate) : 20;
     const fuel = cleanNumber(editFuel); const extraExp = cleanNumber(editExtra); const tip = cleanNumber(editTip);
     const net = gross - (gross * (feeRate / 100)) + tip; const claimTotal = gross + fuel + extraExp;
-    const payload: any = { date: editDate, platform: editPlatform, fee_rate: feeRate, departure: editDeparture, destination: editDestination, gross_amount: gross, fuel_amount: fuel, extra_expense_amount: extraExp, tip_amount: tip, net_amount: Math.round(net), total_claim_amount: Math.round(claimTotal), payment_method: editPaymentMethod, memo: editMemo.trim() };
+    const payload: any = {
+      date: editDate, start_time: editStartTime || '-', end_time: editEndTime || '-',
+      platform: editPlatform, fee_rate: feeRate, departure: editDeparture, destination: editDestination,
+      gross_amount: gross, fuel_amount: fuel, extra_expense_amount: extraExp, tip_amount: tip,
+      net_amount: Math.round(net), total_claim_amount: Math.round(claimTotal),
+      payment_method: editPaymentMethod, memo: editMemo.trim()
+    };
     let { error } = await supabase.from('driving_records').update(payload).eq('id', editingRecord.id);
     if (error && (error.message.includes('payment_method') || error.message.includes('platform') || error.message.includes('memo') || error.message.includes('column'))) {
       const fb = { ...payload };
@@ -934,7 +1173,16 @@ export default function App() {
       delete fb.memo;
       error = (await supabase.from('driving_records').update(fb).eq('id', editingRecord.id)).error;
     }
-    if (!error) { const updatedList = records.map((r) => r.id === editingRecord.id ? { ...r, date: editDate, platform: editPlatform, feeRate, departure: editDeparture, destination: editDestination, grossAmount: gross, fuelAmount: fuel, extraExpenseAmount: extraExp, tipAmount: tip, netAmount: Math.round(net), totalClaimAmount: Math.round(claimTotal), paymentMethod: editPaymentMethod, memo: editMemo.trim() } : r); updatedList.sort((a, b) => a.date.localeCompare(b.date)); setRecords(updatedList); setEditingRecord(null); } else { alert('수정 실패: ' + error.message); }
+    if (!error) {
+      const updatedList = records.map((r) => r.id === editingRecord.id ? {
+        ...r, date: editDate, startTime: editStartTime || '-', endTime: editEndTime || '-',
+        platform: editPlatform, feeRate, departure: editDeparture, destination: editDestination,
+        grossAmount: gross, fuelAmount: fuel, extraExpenseAmount: extraExp, tipAmount: tip,
+        netAmount: Math.round(net), totalClaimAmount: Math.round(claimTotal),
+        paymentMethod: editPaymentMethod, memo: editMemo.trim()
+      } : r);
+      updatedList.sort((a, b) => a.date.localeCompare(b.date)); setRecords(updatedList); setEditingRecord(null);
+    } else { alert('수정 실패: ' + error.message); }
   };
 
   const handleDeleteSingleRecord = async (id: string) => {
@@ -951,7 +1199,6 @@ export default function App() {
   const handleBulkDeleteRecords = async () => {
     if (selectedRecordIds.length === 0) return; if (!window.confirm('선택한 운행 기록을 삭제하시겠습니까? (삭제 직후 상단에서 복구 가능)')) return;
     const recordsToDelete = records.filter(r => selectedRecordIds.includes(r.id));
-    // supabase는 실패해도 예외를 던지지 않고 error를 돌려주므로 묶음마다 확인하고, 실제로 지워진 것만 화면에서 뺌
     const deletedIds: string[] = [];
     let failMessage = '';
     for (let i = 0; i < selectedRecordIds.length; i += 50) {
@@ -979,7 +1226,6 @@ export default function App() {
       }
       return res;
     };
-    // 정산 문자 발송·입금 기록(claim_sent_at, paid_at)도 함께 복구하고, 실제로 복구된 것만 화면에 되돌림
     const restoredIds: string[] = [];
     let failMessage = '';
     for (let i = 0; i < payloads.length; i += 50) {
@@ -1160,8 +1406,8 @@ export default function App() {
 
   const handleExportMyCSV = () => {
     if (records.length === 0) { alert('다운로드할 운행 내역이 없습니다.'); return; }
-    const headers = ['프로그램', '일자', '출발지', '도착지', '운임', '수수료율', '주유비', '결제수단', '기타부대비용', '팁', '순수익', '운임입금', '대납입금', '기타사항'];
-    const rows = records.map((r) => [r.platform || '미지정', r.date, `"${r.departure}"`, `"${r.destination}"`, r.grossAmount, `${r.feeRate}%`, r.fuelAmount, r.paymentMethod || '현금', r.extraExpenseAmount, r.tipAmount, r.netAmount, r.isGrossPaid ? '완료' : '미수금', r.isExpensePaid ? '완료' : '미수금', `"${(r.memo || '').replace(/"/g, '""')}"`]);
+    const headers = ['프로그램', '일자', '운행시간', '출발지', '도착지', '운임', '수수료율', '주유비', '결제수단', '기타부대비용', '팁', '순수익', '운임입금', '대납입금', '기타사항'];
+    const rows = records.map((r) => [r.platform || '미지정', r.date, `${r.startTime}~${r.endTime}`, `"${r.departure}"`, `"${r.destination}"`, r.grossAmount, `${r.feeRate}%`, r.fuelAmount, r.paymentMethod || '현금', r.extraExpenseAmount, r.tipAmount, r.netAmount, r.isGrossPaid ? '완료' : '미수금', r.isExpensePaid ? '완료' : '미수금', `"${(r.memo || '').replace(/"/g, '""')}"`]);
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `탁송대리비서_내운행장부_${getTodayKST()}.csv`; link.click();
@@ -1201,12 +1447,10 @@ export default function App() {
   const groupMemberCount = adminMemberList.filter(m => m.joinType !== 'referral').length;
   const referralMemberCount = adminMemberList.filter(m => m.joinType === 'referral').length;
 
-  // 기사님 본인: 앱으로 지켜낸 돈 (미수금 회수 실적) & 전월 대비 수익 성장
   const myRecoveredRecords = records.filter((r) => calcRecoveredForRecord(r) > 0);
   const myTotalRecoveredAmount = myRecoveredRecords.reduce((sum, r) => sum + calcRecoveredForRecord(r), 0);
   const myMonthlyRecoveredAmount = myRecoveredRecords.filter((r) => (r.date || '').startsWith(currentMonthPrefix)).reduce((sum, r) => sum + calcRecoveredForRecord(r), 0);
 
-  // 관제탑: 플랫폼 전체 누적 회수액
   const platformRecoveredRecords = adminAllRecords.filter((r) => calcRecoveredForRecord(r) > 0);
   const platformTotalRecoveredAmount = platformRecoveredRecords.reduce((sum, r) => sum + calcRecoveredForRecord(r), 0);
 
@@ -1316,7 +1560,6 @@ export default function App() {
   const currentMonthDisplayRecords = records.filter(r => r.date.startsWith(`${calYear}-${String(calMonth + 1).padStart(2, '0')}`));
   const currentActionRecord = actionRecordId ? records.find(r => r.id === actionRecordId) || null : null;
 
-  // 자동 업데이트가 실패한 경우에만 모든 화면 위에 표시되는 업데이트 안내
   const renderUpdateBanner = () => {
     if (!updateStuck) return null;
     return (
@@ -1450,7 +1693,7 @@ export default function App() {
       </div>
     );
   }
-  // 가입 승인 거절 화면
+
   if (!isAdminUser && currentUserProfile?.approvalStatus === 'rejected') {
     return (
       <div className="min-h-screen bg-[#0B1120] text-slate-100 flex items-center justify-center p-4">
@@ -1477,7 +1720,7 @@ export default function App() {
       </div>
     );
   }
-  // 가입 승인 대기 화면
+
   if (!isAdminUser && currentUserProfile?.approvalStatus === 'pending') {
     return (
       <div className="min-h-screen bg-[#0B1120] text-slate-100 flex items-center justify-center p-4">
@@ -1522,7 +1765,7 @@ export default function App() {
         <div className="max-w-[1400px] mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2"><div className="w-8 h-8 bg-gradient-to-br from-[#8B5CF6] to-[#EC4899] rounded-lg flex items-center justify-center shadow-[0_0_10px_#8B5CF6]"><Car className="w-4 h-4 text-white" /></div><span className="font-bold text-base text-white">탁송대리비서</span><span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-[#8B5CF6]/20 text-[#8B5CF6] rounded border border-[#8B5CF6]/30">PRO</span></div>
           <div className="flex items-center gap-2">
-            {isAdminUser && <button onClick={() => { fetchAdminData(); setActiveTab('admin'); }} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all relative ${activeTab === 'admin' ? 'bg-[#38BDF8] text-[#0B1120] shadow-[0_0_10px_#38BDF8]' : 'bg-[#38BDF8]/10 border border-[#38BDF8]/30 text-[#38BDF8] hover:bg-[#38BDF8]/20'}`}><Crown className="w-3.5 h-3.5" /><span className="hidden sm:inline">관제탑</span>{isSuperAdmin &&pendingCount > 0 && <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#EC4899] text-white text-[9px] font-extrabold">{pendingCount}</span>}</button>}
+            {isAdminUser && <button onClick={() => { fetchAdminData(); setActiveTab('admin'); }} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all relative ${activeTab === 'admin' ? 'bg-[#38BDF8] text-[#0B1120] shadow-[0_0_10px_#38BDF8]' : 'bg-[#38BDF8]/10 border border-[#38BDF8]/30 text-[#38BDF8] hover:bg-[#38BDF8]/20'}`}><Crown className="w-3.5 h-3.5" /><span className="hidden sm:inline">관제탑</span>{isSuperAdmin && pendingCount > 0 && <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#EC4899] text-white text-[9px] font-extrabold">{pendingCount}</span>}</button>}
             <button onClick={() => setShowProfileModal(true)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg glass-card text-xs text-slate-200 cursor-pointer"><User className="w-3.5 h-3.5 text-[#8B5CF6]" /><span className="block font-bold text-white">{currentUserProfile?.name || '기사'}님</span></button>
             <button onClick={handleLogout} className="p-1.5 rounded-lg glass-card text-slate-400 hover:text-[#EC4899] cursor-pointer"><LogOut className="w-4 h-4" /></button>
           </div>
@@ -1530,7 +1773,6 @@ export default function App() {
       </header>
 
       <main className="max-w-[1400px] mx-auto px-4 lg:px-8 pt-5 pb-10 space-y-5 h-full">
-        {/* 미수금 회수 / 수익 마일스톤 축하 알림 배너 */}
         {celebrationAlert && (
           <section className={`rounded-2xl p-4 flex items-start justify-between gap-3 fade-in-text border ${celebrationAlert.type === 'recovery' ? 'bg-emerald-500/15 border-emerald-500/40 shadow-[0_0_20px_rgba(16,185,129,0.2)]' : 'bg-[#8B5CF6]/15 border-[#8B5CF6]/50 shadow-[0_0_20px_rgba(139,92,246,0.25)]'}`}>
             <div className="flex items-start gap-3">
@@ -1575,17 +1817,44 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 fade-in-text">
             {/* 배차 등록 폼 */}
             <div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg h-fit">
-              <h3 className="text-sm font-bold text-white mb-1 flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#8B5CF6]" />새 운행 배차 등록</h3>
-              <p className="text-[11px] text-[#38BDF8] font-medium mb-4 ml-6">기본 수수료 20% 고정 (기타어플 선택 시 직접 수정 가능)</p>
+              <div className="flex items-center justify-between mb-1">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#8B5CF6]" />새 운행 배차 등록</h3>
+              </div>
+              <p className="text-[11px] text-[#38BDF8] font-medium mb-3 ml-6">기본 수수료 20% 고정 (기타어플 선택 시 직접 수정 가능)</p>
+
+              {/* 배차 스샷 자동 채우기 버튼 */}
+              <input
+                ref={dispatchFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleDispatchScreenshotUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={ocrLoading}
+                onClick={() => dispatchFileInputRef.current?.click()}
+                className="w-full mb-4 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#38BDF8]/20 to-[#8B5CF6]/20 hover:from-[#38BDF8]/30 hover:to-[#8B5CF6]/30 border border-[#38BDF8]/40 text-[#38BDF8] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
+              >
+                <Camera className="w-4 h-4" />
+                {ocrLoading ? 'AI가 배차 스샷 분석 중...' : '📸 배차 스샷으로 자동 채우기'}
+              </button>
+
+              {uncertainFields.length > 0 && (
+                <div className="mb-3 p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-300 text-[11px] font-semibold">
+                  ⚠️ 노란색 테두리 칸은 흐릿해서 확인이 필요합니다.
+                </div>
+              )}
+
               <form onSubmit={handleAddRecord} className="space-y-3.5">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1.5">배차 프로그램 선택</label>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className={`grid grid-cols-3 gap-1.5 rounded-lg ${getUncertainClass('platform')}`}>
                     {PLATFORMS.map(p => (
                       <button
                         key={p.name}
                         type="button"
-                        onClick={() => { setNewPlatform(p.name); setNewFeeRate(p.defaultFee); }}
+                        onClick={() => { setNewPlatform(p.name); setNewFeeRate(p.defaultFee); setUncertainFields(prev => prev.filter(f => f !== 'platform')); }}
                         className={`py-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${newPlatform === p.name ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]' : 'bg-[#0B1120] text-slate-400 border-white/15 hover:border-white/30'}`}
                       >
                         {p.name}
@@ -1594,13 +1863,54 @@ export default function App() {
                   </div>
                 </div>
 
-                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">운행 일자</label><input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
+                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">운행 일자</label><input type="date" value={newDate} onChange={(e) => { setNewDate(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'date')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('date')}`} /></div>
+
+                {/* 운행시간 클릭 저장 UI */}
+                <div className="p-3 rounded-xl bg-white/5 border border-white/15 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-bold text-[#38BDF8] flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> 운행시간 클릭 저장 (선택)</label>
+                    {(newStartTime || newEndTime) && (
+                      <button type="button" onClick={() => { setNewStartTime(''); setNewEndTime(''); setSelectedDurationMins(null); }} className="text-[10px] text-slate-400 hover:text-white cursor-pointer">초기화</button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DURATION_CHIPS.map(chip => (
+                      <button
+                        key={chip.mins}
+                        type="button"
+                        onClick={() => handleClickDurationChip(chip.mins)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${selectedDurationMins === chip.mins ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8]' : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-[#38BDF8]/50'}`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <span className="block text-[10px] text-slate-400 mb-0.5">출발 시각</span>
+                      <input type="time" value={newStartTime} onChange={(e) => { setNewStartTime(e.target.value); setSelectedDurationMins(null); }} className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${getUncertainClass('startTime')}`} />
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-400 mb-0.5">도착 시각</span>
+                      <input type="time" value={newEndTime} onChange={(e) => { setNewEndTime(e.target.value); setSelectedDurationMins(null); }} className="w-full px-2.5 py-1.5 rounded-lg text-xs" />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발지</label><input type="text" placeholder="예: 수원" value={newDeparture} onChange={(e) => setNewDeparture(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착지</label><input type="text" placeholder="예: 부산" value={newDestination} onChange={(e) => setNewDestination(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
+                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발지</label><input type="text" placeholder="예: 수원" value={newDeparture} onChange={(e) => { setNewDeparture(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'departure')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('departure')}`} /></div>
+                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착지</label><input type="text" placeholder="예: 부산" value={newDestination} onChange={(e) => { setNewDestination(e.target.value); setUncertainFields(prev => prev.filter(f => f !== 'destination')); }} required className={`w-full px-3 py-2.5 rounded-lg ${getUncertainClass('destination')}`} /></div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">탁송료(원)</label><input type="text" placeholder="예: 150,000" value={newGross} onChange={(e) => setNewGross(formatNumberWithComma(e.target.value))} required className="w-full px-3 py-2.5 rounded-lg text-right" /></div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">탁송료(원)</label>
+                    <input type="text" placeholder="예: 150,000" value={newGross} onChange={(e) => { setNewGross(formatNumberWithComma(e.target.value)); setUncertainFields(prev => prev.filter(f => f !== 'grossAmount')); }} required className={`w-full px-3 py-2.5 rounded-lg text-right ${getUncertainClass('grossAmount')}`} />
+                    <div className="flex gap-1 mt-1.5">
+                      <button type="button" onClick={() => adjustNewGross(-5000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">-5천</button>
+                      <button type="button" onClick={() => adjustNewGross(5000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">+5천</button>
+                      <button type="button" onClick={() => adjustNewGross(10000)} className="flex-1 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer">+1만</button>
+                    </div>
+                  </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                       수수료(%) {newPlatform !== '기타어플' && <span className="text-[10px] text-slate-400">(20% 고정)</span>}
@@ -1628,6 +1938,69 @@ export default function App() {
                     <button type="button" onClick={() => setNewPaymentMethod('현금')} className={`w-full sm:flex-1 py-2.5 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${newPaymentMethod === '현금' ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.3)]' : 'bg-[#0B1120] text-slate-400 border-white/20 hover:border-white/40'}`}>현금 결제</button>
                     <button type="button" onClick={() => setNewPaymentMethod('카드')} className={`w-full sm:flex-1 py-2.5 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${newPaymentMethod === '카드' ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.3)]' : 'bg-[#0B1120] text-slate-400 border-white/20 hover:border-white/40'}`}>카드 결제</button>
                   </div>
+                </div>
+
+                {/* 일지 내 경비 인라인 입력 UI + 영수증 사진 추가 */}
+                <div className="p-3.5 rounded-xl bg-[#0B1120] border border-[#EC4899]/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-[#EC4899] flex items-center gap-1.5"><Receipt className="w-4 h-4" /> 이 운행 경비 바로 추가</label>
+                    <input
+                      ref={receiptFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleReceiptPhotoUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={receiptOcrLoading}
+                      onClick={() => receiptFileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-[#EC4899]/20 hover:bg-[#EC4899]/30 border border-[#EC4899]/40 text-[#EC4899] text-[10px] font-extrabold cursor-pointer transition-all"
+                    >
+                      {receiptOcrLoading ? '분석 중...' : '🧾 영수증 사진 추가'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {INLINE_EXPENSE_CATEGORIES.map(cat => (
+                      <button
+                        key={cat.label}
+                        type="button"
+                        onClick={() => handleAddInlineExpense(cat.label)}
+                        className="py-1.5 px-2 rounded-lg bg-white/5 hover:bg-[#EC4899]/20 border border-white/10 hover:border-[#EC4899]/40 text-[10px] font-bold text-slate-200 cursor-pointer transition-all"
+                      >
+                        {cat.icon} +{cat.label}
+                      </button>
+                    ))}
+                  </div>
+                  {inlineExpenses.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {inlineExpenses.map(item => (
+                        <div key={item.id} className={`p-2.5 rounded-lg bg-white/5 border space-y-2 ${item.uncertain ? 'border-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.4)]' : 'border-white/10'}`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-white shrink-0">{item.category}</span>
+                            <input
+                              type="text"
+                              placeholder="금액(원)"
+                              value={item.amount}
+                              onChange={(e) => handleUpdateInlineExpense(item.id, { amount: formatNumberWithComma(e.target.value) })}
+                              className="w-28 px-2 py-1 rounded text-xs text-right"
+                            />
+                            <button type="button" onClick={() => handleRemoveInlineExpense(item.id)} className="text-slate-400 hover:text-[#EC4899] cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div className="flex rounded-md overflow-hidden border border-white/15">
+                              <button type="button" onClick={() => handleUpdateInlineExpense(item.id, { costType: 'SELF' })} className={`flex-1 py-1 text-[10px] font-bold cursor-pointer ${item.costType === 'SELF' ? 'bg-[#38BDF8] text-[#0B1120]' : 'bg-[#0B1120] text-slate-400'}`}>내 경비</button>
+                              <button type="button" onClick={() => handleUpdateInlineExpense(item.id, { costType: 'ADVANCE' })} className={`flex-1 py-1 text-[10px] font-bold cursor-pointer ${item.costType === 'ADVANCE' ? 'bg-[#EC4899] text-white' : 'bg-[#0B1120] text-slate-400'}`}>대납·청구</button>
+                            </div>
+                            <div className="flex rounded-md overflow-hidden border border-white/15">
+                              <button type="button" onClick={() => handleUpdateInlineExpense(item.id, { paymentMethod: '카드' })} className={`flex-1 py-1 text-[10px] font-bold cursor-pointer ${item.paymentMethod === '카드' ? 'bg-[#8B5CF6] text-white' : 'bg-[#0B1120] text-slate-400'}`}>💳 카드</button>
+                              <button type="button" onClick={() => handleUpdateInlineExpense(item.id, { paymentMethod: '현금' })} className={`flex-1 py-1 text-[10px] font-bold cursor-pointer ${item.paymentMethod === '현금' ? 'bg-[#8B5CF6] text-white' : 'bg-[#0B1120] text-slate-400'}`}>💵 현금</button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1709,8 +2082,6 @@ export default function App() {
                           <span className="text-[10px] text-slate-400">터치해 수정</span>
                         </div>
                       )}
-                      <div className="hidden">
-                      </div>
 
                       {dayRecords.length === 0 ? (
                         <div className="text-[11px] text-slate-500 pl-1">운행 기록 없음 (터치하여 등록)</div>
@@ -1740,7 +2111,10 @@ export default function App() {
                                       <span className="px-1.5 py-0.5 rounded bg-[#8B5CF6]/20 text-[#38BDF8] text-[9px] font-bold shrink-0">{r.platform || '미지정'}</span>
                                       <span className="text-xs font-extrabold text-white truncate">{r.departure} ➔ {r.destination}</span>
                                     </div>
-                                    <div className="text-[11px] text-[#38BDF8] font-bold mt-0.5">순수익 {r.netAmount.toLocaleString()}원</div>
+                                    <div className="text-[11px] text-[#38BDF8] font-bold mt-0.5">
+                                      순수익 {r.netAmount.toLocaleString()}원
+                                      {r.startTime && r.startTime !== '-' && <span className="text-slate-400 font-normal ml-1.5">({r.startTime}~{r.endTime})</span>}
+                                    </div>
                                     {r.memo && <div className="text-[10px] text-slate-400 truncate mt-0.5">📝 {r.memo}</div>}
                                   </div>
                                 </div>
@@ -1963,7 +2337,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* 앱으로 지켜낸 내 돈 & 수익 성장 리포트 */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-gradient-to-br from-emerald-950/50 to-[#0B1120] border border-emerald-500/40 rounded-2xl p-5 shadow-lg">
                 <div className="flex items-center justify-between mb-2">
@@ -2004,40 +2377,11 @@ export default function App() {
                     )}
                   </h2>
                   <div className="flex items-center justify-between sm:justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAnalyticsMonth(getPrevMonthPrefix(analyticsMonth))}
-                      className="p-2 bg-[#0B1120] hover:bg-white/10 border border-white/15 rounded-lg text-slate-300 cursor-pointer"
-                      title="이전 달"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <input
-                      type="month"
-                      value={analyticsMonth}
-                      onChange={(e) => { if (e.target.value) setAnalyticsMonth(e.target.value); }}
-                      className="px-3 py-2 rounded-lg text-xs font-bold cursor-pointer"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const [y, m] = analyticsMonth.split('-').map(Number);
-                        const d = new Date(y, m, 1);
-                        setAnalyticsMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
-                      }}
-                      className="p-2 bg-[#0B1120] hover:bg-white/10 border border-white/15 rounded-lg text-slate-300 cursor-pointer"
-                      title="다음 달"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
+                    <button type="button" onClick={() => setAnalyticsMonth(getPrevMonthPrefix(analyticsMonth))} className="p-2 bg-[#0B1120] hover:bg-white/10 border border-white/15 rounded-lg text-slate-300 cursor-pointer" title="이전 달"><ChevronLeft className="w-4 h-4" /></button>
+                    <input type="month" value={analyticsMonth} onChange={(e) => { if (e.target.value) setAnalyticsMonth(e.target.value); }} className="px-3 py-2 rounded-lg text-xs font-bold cursor-pointer" />
+                    <button type="button" onClick={() => { const [y, m] = analyticsMonth.split('-').map(Number); const d = new Date(y, m, 1); setAnalyticsMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }} className="p-2 bg-[#0B1120] hover:bg-white/10 border border-white/15 rounded-lg text-slate-300 cursor-pointer" title="다음 달"><ChevronRight className="w-4 h-4" /></button>
                     {analyticsMonth !== getTodayKST().substring(0, 7) && (
-                      <button
-                        type="button"
-                        onClick={() => setAnalyticsMonth(getTodayKST().substring(0, 7))}
-                        className="px-2.5 py-2 bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/40 text-[#C4B5FD] border border-[#8B5CF6]/40 rounded-lg text-[11px] font-bold cursor-pointer shrink-0"
-                      >
-                        이번 달
-                      </button>
+                      <button type="button" onClick={() => setAnalyticsMonth(getTodayKST().substring(0, 7))} className="px-2.5 py-2 bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/40 text-[#C4B5FD] border border-[#8B5CF6]/40 rounded-lg text-[11px] font-bold cursor-pointer shrink-0">이번 달</button>
                     )}
                   </div>
                 </div>
@@ -2288,6 +2632,7 @@ export default function App() {
             </div>
           </div>
         )}
+
         {activeTab === 'notices' && (
           <div className="space-y-5 fade-in-text">
             <div className="glass-card rounded-xl p-5 shadow-lg border border-[#8B5CF6]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2391,7 +2736,6 @@ export default function App() {
           </div>
         )}
 
-        {/* 공지사항 상세 보기 모달 */}
         {selectedBoardNotice && (
           <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setSelectedBoardNotice(null)}>
             <div className="w-full max-w-lg glass-card rounded-2xl p-6 shadow-2xl relative max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
@@ -2431,7 +2775,6 @@ export default function App() {
           </div>
         )}
 
-        {/* 관리자 전용: 공지사항 작성/수정 모달 */}
         {isAdminUser && noticeBoardModalOpen && (
           <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setNoticeBoardModalOpen(false)}>
             <div className="w-full max-w-md glass-card rounded-2xl p-6 shadow-2xl relative" onClick={(e) => e.stopPropagation()}>
@@ -2552,7 +2895,6 @@ export default function App() {
 
             {adminSubTab === 'members' && (
               <div className="glass-card p-5 sm:p-6 rounded-xl space-y-4">
-                {/* 기사 접속현황 요약 전광판 (터치 시 상태별 필터링) */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <button type="button" onClick={() => setAdminStatusFilter('all')} className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${adminStatusFilter === 'all' ? 'bg-[#8B5CF6]/20 border-[#8B5CF6] shadow-[0_0_12px_rgba(139,92,246,0.25)]' : 'bg-[#0B1120] border-white/10 hover:border-white/25'}`}>
                     <div className="text-[11px] text-slate-400 font-semibold">전체 정상 회원</div>
@@ -2599,7 +2941,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 회원 목록 구분별 엑셀(CSV) 다운로드 */}
                 <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#0B1120] border border-white/10">
                   <span className="text-[11px] font-bold text-slate-300 mr-1 flex items-center gap-1"><Download className="w-3.5 h-3.5 text-[#10B981]" /> 회원 엑셀(CSV) 다운로드:</span>
                   <button onClick={() => handleExportMembersCSV('all')} className="px-3 py-1.5 bg-[#10B981]/15 hover:bg-[#10B981]/25 text-[#10B981] border border-[#10B981]/40 rounded-lg text-[11px] font-bold cursor-pointer transition-colors">
@@ -2728,7 +3069,6 @@ export default function App() {
             
             {adminSubTab === 'analytics' && (
               <div className="space-y-4">
-                {/* 관제탑: 플랫폼 전체 누적 미수금 회수액 전광판 */}
                 <div className="bg-gradient-to-r from-emerald-950/60 via-[#0B1120] to-indigo-950/60 border border-emerald-500/40 rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
                     <div className="text-xs font-extrabold text-emerald-400 flex items-center gap-1.5"><ShieldCheck className="w-4 h-4" /> 탁송대리비서가 지켜낸 전체 기사님 미수금 누적 회수액</div>
@@ -2768,7 +3108,6 @@ export default function App() {
         )}
       </main>
 
-      {/* 관제탑: 기사님 회원 정보 수정 팝업 모달 */}
       {editingMember && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setEditingMember(null)}>
           <div className="w-full max-w-sm glass-card rounded-2xl p-6 shadow-2xl relative" onClick={e => e.stopPropagation()}>
@@ -2804,7 +3143,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {/* 개별 날짜 휴무 설정 팝업 */}
+
       {offDayModalDate && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setOffDayModalDate(null)}>
           <div className="w-full max-w-sm glass-card rounded-2xl p-6 shadow-2xl relative" onClick={e => e.stopPropagation()}>
@@ -2841,7 +3180,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 요일별 일괄 휴무 설정 팝업 */}
       {bulkOffModalOpen && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setBulkOffModalOpen(false)}>
           <div className="w-full max-w-sm glass-card rounded-2xl p-6 shadow-2xl relative" onClick={e => e.stopPropagation()}>
@@ -2883,7 +3221,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {/* 빠른 정산 팝업 모달 */}
+
       {actionRecordId && currentActionRecord && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setActionRecordId(null)}>
           <div className="w-full max-w-sm glass-card rounded-2xl p-6 shadow-2xl relative" onClick={e => e.stopPropagation()}>
@@ -2892,7 +3230,10 @@ export default function App() {
             
             <div className="bg-[#0B1120] p-4 rounded-xl border border-white/10 mb-5">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-xs text-slate-400">{currentActionRecord.date}</span>
+                <span className="text-xs text-slate-400">
+                  {currentActionRecord.date}
+                  {currentActionRecord.startTime && currentActionRecord.startTime !== '-' && ` (${currentActionRecord.startTime}~${currentActionRecord.endTime})`}
+                </span>
                 <span className="px-2 py-0.5 rounded bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold">{currentActionRecord.platform || '미지정'}</span>
               </div>
               <div className="text-lg font-bold text-white mb-2">{currentActionRecord.departure} ➔ {currentActionRecord.destination}</div>
@@ -2941,6 +3282,10 @@ export default function App() {
                 </select>
               </div>
               <div><label className="block text-[11px] font-semibold text-[#38BDF8] mb-1">운행 일자 변경</label><input type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className="w-full px-3 py-2.5 rounded-lg" required /></div>
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발 시각</label><input type="time" value={editStartTime} onChange={(e) => setEditStartTime(e.target.value)} className="w-full px-3 py-2 rounded-lg text-xs" /></div>
+                <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착 시각</label><input type="time" value={editEndTime} onChange={(e) => setEditEndTime(e.target.value)} className="w-full px-3 py-2 rounded-lg text-xs" /></div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2"><div><label className="block text-[11px] font-semibold text-slate-300 mb-1">출발지</label><input type="text" value={editDeparture} onChange={(e) => setEditDeparture(e.target.value)} className="w-full px-3 py-2.5 rounded-lg" required /></div><div><label className="block text-[11px] font-semibold text-slate-300 mb-1">도착지</label><input type="text" value={editDestination} onChange={(e) => setEditDestination(e.target.value)} className="w-full px-3 py-2.5 rounded-lg" required /></div></div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">운임(원)</label><input type="text" value={editGross} onChange={(e) => setEditGross(formatNumberWithComma(e.target.value))} className="w-full px-3 py-2.5 rounded-lg text-right" required /></div>
