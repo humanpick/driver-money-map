@@ -1,6 +1,7 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
-@import 'maplibre-gl/dist/maplibre-gl.css';
 
 /* 1. 시각적 정체성: 다크 모드 배경 및 타이포그래피 */
 body {
