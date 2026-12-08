@@ -330,13 +330,12 @@ ${buildDispatchRules(todayKST)}
     };
 
     const aiStudioUrl =
-      '[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)';
+      'https' + '://' + '[generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)';
     const vertexExpressUrl =
-      '[https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent](https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent)';
+      'https' + '://' + '[aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent](https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent)';
 
     let result = await callGeminiEndpoint(aiStudioUrl, apiKey, requestPayload);
 
-    // Google Cloud(Vertex AI 익스프레스 모드)에서 발급된 AQ. 키인 경우 자동 폴백
     if (!result.ok && apiKey.startsWith('AQ.') && [400, 401, 403].includes(result.status)) {
       const vertexResult = await callGeminiEndpoint(vertexExpressUrl, apiKey, requestPayload);
       if (vertexResult.ok) {
