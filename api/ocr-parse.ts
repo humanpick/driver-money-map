@@ -8,6 +8,7 @@ function sanitizeApiKey(raw?: string): string {
   return String(raw || '')
     .trim()
     .replace(/^['"]+|['"]+\$/g, '')
+    .replace(/^GEMINI_API_KEY\s*=\s*/i, '')
     .trim();
 }
 
@@ -57,7 +58,6 @@ function normalizeDate(val: any, fallback: string): string {
 function normalizeGrossAmount(val: any): number {
   if (typeof val === 'number' && Number.isFinite(val)) {
     const n = Math.round(Math.abs(val));
-    // 로지 과거오더(150-, 10-) 및 아이콘 운행내역(143, 35) 천원 단위 보정
     if (n > 0 && n < 1000) return n * 1000;
     return n;
   }
@@ -168,7 +168,6 @@ function classifyMileageEntry(rawDesc: string, amount: number): {
     return { kind: 'DEPOSIT_OTHER' };
   }
 
-  // amount < 0 (출금/차감)
   if (desc.includes('운행수수료') || desc === '출금' || desc.includes('계좌출금')) {
     return { kind: 'SKIP' };
   }
@@ -187,6 +186,25 @@ function classifyMileageEntry(rawDesc: string, amount: number): {
   return { kind: 'SKIP' };
 }
 
+async function callGeminiEndpoint(url: string, apiKey: string, payload: any) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { ok: res.ok, status: res.status, json };
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'POST 요청만 지원합니다.' });
@@ -197,12 +215,6 @@ export default async function handler(req: any, res: any) {
     return res.status(500).json({
       ok: false,
       error: '서버에 GEMINI_API_KEY가 설정되지 않았습니다. Vercel 환경변수(Production & Preview)를 확인해 주세요.',
-    });
-  }
-  if (!apiKey.startsWith('AIza')) {
-    return res.status(500).json({
-      ok: false,
-      error: `GEMINI_API_KEY 형식이 올바르지 않습니다(AIza로 시작해야 함, 현재 길이: ${apiKey.length}). Vercel 환경변수를 삭제 후 다시 등록해 주세요.`,
     });
   }
 
@@ -301,45 +313,50 @@ ${buildDispatchRules(todayKST)}
 }`;
     }
 
-    const geminiRes = await fetch(
-      `[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$){encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: mimeType, data: pureBase64 } },
-              ],
-            },
+    const requestPayload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: pureBase64 } },
           ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    };
 
-    const rawBodyText = await geminiRes.text();
-    let geminiJson: any = null;
-    try {
-      geminiJson = JSON.parse(rawBodyText);
-    } catch {
-      return res.status(502).json({
-        ok: false,
-        error: `Gemini 서버 응답 오류 (${geminiRes.status})`,
-      });
+    const aiStudioUrl =
+      '[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)';
+    const vertexExpressUrl =
+      '[https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent](https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent)';
+
+    let result = await callGeminiEndpoint(aiStudioUrl, apiKey, requestPayload);
+
+    // Google Cloud(Vertex AI 익스프레스 모드)에서 발급된 AQ. 키인 경우 자동 폴백
+    if (!result.ok && apiKey.startsWith('AQ.') && [400, 401, 403].includes(result.status)) {
+      const vertexResult = await callGeminiEndpoint(vertexExpressUrl, apiKey, requestPayload);
+      if (vertexResult.ok) {
+        result = vertexResult;
+      } else {
+        const aiMsg = result.json?.error?.message || `AI Studio 오류 (${result.status})`;
+        const vxMsg = vertexResult.json?.error?.message || `Vertex 오류 (${vertexResult.status})`;
+        return res.status(502).json({
+          ok: false,
+          error: `${aiMsg} / ${vxMsg}`,
+        });
+      }
     }
 
-    if (!geminiRes.ok) {
-      const msg = geminiJson?.error?.message || `Gemini API 오류 (${geminiRes.status})`;
+    if (!result.ok) {
+      const msg = result.json?.error?.message || `Gemini API 오류 (${result.status})`;
       return res.status(502).json({ ok: false, error: msg });
     }
 
-    const rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const rawText = result.json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     if (!rawText.trim()) {
       return res.status(502).json({
         ok: false,
@@ -385,7 +402,6 @@ ${buildDispatchRules(todayKST)}
       return res.status(200).json({ ok: true, data: { platform, entries } });
     }
 
-    // receipt
     const validCategories = ['주유비', '톨비', '식대', '복귀교통비'];
     const category = validCategories.includes(parsed?.category) ? parsed.category : '주유비';
     const amount = Number(String(parsed?.amount ?? 0).replace(/[^0-9]/g, '')) || 0;
