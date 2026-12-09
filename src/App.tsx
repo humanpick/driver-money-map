@@ -24,7 +24,7 @@ import BatchDispatchUpload from './BatchDispatchUpload';
 
 import MileageSettlementUpload from './MileageSettlementUpload';
 
-
+import ExpenseReceiptUpload, { TAX_EXPENSE_CATEGORIES } from './ExpenseReceiptUpload';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 
@@ -4581,6 +4581,17 @@ return (
 
 <h3 className="text-sm font-bold text-white mb-1 flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#EC4899]" />일반 경비 지출 등록</h3>
 
+<div className="mt-3">
+                  {session?.user?.id && (
+                    <ExpenseReceiptUpload existingExpenses="{expenses}" onExpensesSaved="{(added)" supabase="{supabase}" userId="{session.user.id}"> {
+                        setExpenses((prev) =>
+                          [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date))
+                        );
+                      }}
+                    />
+                  )}
+                </div>
+
 <form onSubmit={handleAddExpense} className="space-y-3.5 mt-4">
 
 <div><label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 일자</label><input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
@@ -4605,6 +4616,12 @@ return (
 
 <select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-3 py-2.5 rounded-lg"><option value="대중교통">대중교통 (버스/지하철/택시)</option><option value="식대">식대/간식</option><option value="차량공유">차량공유 (쏘카/그린카)</option><option value="고정비">고정비 (프로그램/보험)</option><option value="기타">기타 경비</option></select>
 
+<select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-3 py-2.5 rounded-lg">
+                        {TAX_EXPENSE_CATEGORIES.map((c) => (
+                          <option key={c.value} value={c.value}>{c.label}</option>
+                        ))}
+                      </select>
+  
 </div>
 
 </div>
