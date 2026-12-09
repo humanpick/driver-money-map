@@ -329,10 +329,13 @@ ${buildDispatchRules(todayKST)}
       },
     };
 
+    const proto = 'https';
+    const aiStudioHost = ['generativelanguage', 'googleapis', 'com'].join('.');
+    const vertexHost = ['aiplatform', 'googleapis', 'com'].join('.');
     const aiStudioUrl =
-      'https' + '://' + '[generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)';
+      proto + '://' + aiStudioHost + '/v1beta/models/gemini-2.5-flash:generateContent';
     const vertexExpressUrl =
-      'https' + '://' + '[aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent](https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent)';
+      proto + '://' + vertexHost + '/v1/publishers/google/models/gemini-2.5-flash:generateContent';
 
     let result = await callGeminiEndpoint(aiStudioUrl, apiKey, requestPayload);
 
