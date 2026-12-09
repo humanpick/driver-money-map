@@ -4583,7 +4583,11 @@ return (
 
 <div className="mt-3">
                   {session?.user?.id && (
-                    <ExpenseReceiptUpload existingExpenses="{expenses}" onExpensesSaved="{(added)" supabase="{supabase}" userId="{session.user.id}"> {
+                    <ExpenseReceiptUpload
+                      supabase={supabase}
+                      userId={session.user.id}
+                      existingExpenses={expenses}
+                      onExpensesSaved={(added) => {
                         setExpenses((prev) =>
                           [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date))
                         );
@@ -4591,6 +4595,7 @@ return (
                     />
                   )}
                 </div>
+
 
 <form onSubmit={handleAddExpense} className="space-y-3.5 mt-4">
 
