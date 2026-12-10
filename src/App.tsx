@@ -4462,7 +4462,7 @@ return (
                   userId={session.user.id}
                   existingRecords={records}
                   onRecordsSettled={(updates) => {
-                    const map = new Map(updates.map((u) => [u.id, u]));
+                    const map = new globalThis.Map(updates.map((u) => [u.id, u]));
                     setRecords((prev) =>
                       prev.map((r) => {
                         const u = map.get(r.id);
