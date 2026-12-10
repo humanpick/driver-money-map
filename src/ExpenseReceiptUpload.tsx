@@ -94,7 +94,7 @@ const getTaxAccountName = (category: string): string => {
 };
 
 const parseEvidenceAndMemo = (rawMemo: string): { evidence: string; cleanMemo: string } => {
-  const m = (rawMemo || '').match(/^[(신용카드|체크카드|현금영수증|세금계산서|계좌이체|현금)]\s*(.*)\$/);
+  const m = (rawMemo || '').match(/^\[(신용카드|체크카드|현금영수증|세금계산서|계좌이체|현금)\]\s*(.*)$/);
   if (m) return { evidence: m[1], cleanMemo: m[2] };
   return { evidence: '미지정', cleanMemo: rawMemo || '' };
 };
@@ -255,7 +255,7 @@ export default function ExpenseReceiptUpload({
             }
 
             if (!res.ok || !json?.ok) {
-              errors.push(`${file.name}: ${json?.error || `오류 (\${res.status})`}`);
+              errors.push(`${file.name}: ${json?.error || `오류 (${res.status})`}`);
               continue;
             }
 
@@ -264,7 +264,7 @@ export default function ExpenseReceiptUpload({
 
             rawItems.forEach((raw: any, idx: number) => {
               const date =
-                typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}\$/.test(raw.date)
+                typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
                   ? raw.date
                   : today;
               const validCat = TAX_EXPENSE_CATEGORIES.some((c) => c.value === raw.category)
@@ -569,4 +569,236 @@ export default function ExpenseReceiptUpload({
             <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
-                  <Camera className="w-4 h-4 text-[#EC489
+                  <Camera className="w-4 h-4 text-[#EC4899]" />
+                  세무 경비 OCR 일괄 등록 미리보기 ({items.length}건 추출)
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-1">
+                  종소세 계정과목과 증빙수단을 자동 분류했습니다. 고객에게 돌려받는 대납 주유·톨비는 체크 해제해 주세요.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-white/10 rounded-xl px-3.5 py-2.5 mb-3 text-xs">
+              <label className="flex items-center gap-2 font-bold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={items.length > 0 && items.every((i) => i.selected)}
+                  onChange={(e) => toggleAll(e.target.checked)}
+                  className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                />
+                전체 선택 ({selectedItems.length}/{items.length}건)
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-slate-300">
+                  필요경비 합계{' '}
+                  <strong className="text-[#F472B6]">
+                    {selectedDeductibleSum.toLocaleString()}원
+                  </strong>
+                </span>
+                {selectedWithholdingSum > 0 && (
+                  <span className="text-slate-300">
+                    기납부(원천징수){' '}
+                    <strong className="text-[#38BDF8]">
+                      {selectedWithholdingSum.toLocaleString()}원
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
+              {items.length === 0 ? (
+                <div className="text-center py-10 text-slate-400 text-xs">
+                  등록할 경비 항목이 없습니다.
+                </div>
+              ) : (
+                items.map((item, idx) => {
+                  const hasUncertain = item.uncertainFields.length > 0;
+                  const amtNum = toNumber(item.amount);
+                  const needsEvidenceWarn =
+                    amtNum > 30000 &&
+                    (item.evidenceType === '현금' || item.evidenceType === '계좌이체');
+
+                  return (
+                    <div
+                      key={item.tempId}
+                      className={`p-3.5 rounded-xl border space-y-2.5 transition-all ${
+                        item.isDuplicate
+                          ? 'bg-[#EC4899]/10 border-[#EC4899]/40'
+                          : hasUncertain
+                          ? 'bg-amber-500/10 border-amber-400/50'
+                          : item.selected
+                          ? 'bg-[#0B1120] border-[#8B5CF6]/40'
+                          : 'bg-[#0B1120]/60 border-white/10 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={item.selected}
+                            onChange={(e) => updateItem(item.tempId, { selected: e.target.checked })}
+                            className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                          />
+                          <span className="text-xs font-extrabold text-white">#{idx + 1}</span>
+                          <span className="px-2 py-0.5 rounded bg-[#38BDF8]/15 text-[#38BDF8] text-[10px] font-bold">
+                            {getTaxAccountName(item.category)}
+                          </span>
+                          {item.isDuplicate && (
+                            <span className="px-2 py-0.5 rounded bg-[#EC4899] text-white text-[10px] font-extrabold flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />{' '}
+                              {item.duplicateReason || '중복 의심'}
+                            </span>
+                          )}
+                          {hasUncertain && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-bold">
+                              ⚠️ 확인 필요
+                            </span>
+                          )}
+                          {(item.taxHint || needsEvidenceWarn) && (
+                            <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200 text-[10px] flex items-center gap-1">
+                              <Info className="w-3 h-3 text-[#38BDF8]" />
+                              {item.taxHint || '3만원 초과: 카드·현금영수증 증빙 권장'}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.tempId)}
+                          className="text-slate-400 hover:text-[#EC4899] p-1 cursor-pointer"
+                          title="이 행 삭제"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-3">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">지출 일자</span>
+                          <input
+                            type="date"
+                            value={item.date}
+                            onChange={(e) => updateItem(item.tempId, { date: e.target.value })}
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'date')}`}
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">세무 경비 분류</span>
+                          <select
+                            value={item.category}
+                            onChange={(e) => updateItem(item.tempId, { category: e.target.value })}
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'category')}`}
+                          >
+                            {TAX_EXPENSE_CATEGORIES.map((c) => (
+                              <option key={c.value} value={c.value}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">증빙 수단</span>
+                          <select
+                            value={item.evidenceType}
+                            onChange={(e) =>
+                              updateItem(item.tempId, { evidenceType: e.target.value })
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          >
+                            {EVIDENCE_TYPES.map((ev) => (
+                              <option key={ev} value={ev}>
+                                {ev}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">금액(원)</span>
+                          <input
+                            type="text"
+                            value={item.amount}
+                            onChange={(e) =>
+                              updateItem(item.tempId, { amount: formatComma(e.target.value) })
+                            }
+                            placeholder="15,000"
+                            className={`w-full px-2 py-1.5 rounded-lg text-xs text-right ${getFieldRing(item, 'amount')}`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-3">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">프로그램 귀속</span>
+                          <select
+                            value={item.platform}
+                            onChange={(e) => updateItem(item.tempId, { platform: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          >
+                            {EXPENSE_PLATFORMS.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-9">
+                          <span className="block text-[10px] text-slate-400 mb-0.5">
+                            상호명 / 구간 / 상세 메모 (저장 시 증빙태그 자동 부착)
+                          </span>
+                          <input
+                            type="text"
+                            value={item.merchant}
+                            onChange={(e) => updateItem(item.tempId, { merchant: e.target.value })}
+                            placeholder="예: KTX 부산→광명, 문경휴게소 식사, 부산 모텔 숙박"
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${getFieldRing(item, 'merchant')}`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-white/10 flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={addBlankRow}
+                className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4" /> 행 추가
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setModalOpen(false)}
+                className="px-4 py-2.5 bg-[#0B1120] border border-white/15 hover:bg-white/10 text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={saving || selectedItems.length === 0}
+                onClick={handleSaveBatch}
+                className="flex-1 py-2.5 hp-primary-btn rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {saving
+                  ? '경비 장부 저장 중...'
+                  : `선택 ${selectedItems.length}건 경비 일괄 등록하기`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
