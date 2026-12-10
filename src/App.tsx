@@ -3570,19 +3570,34 @@ return (
 
 <div>
 
-<span className="text-xs font-bold text-[#EC4899]">미입금 내역 ({unpaidRecords.length}건) 회수 필요</span>
+<span className="text-xs font-bold text-[#EC4899]">미입금 내역
 
-<div className="text-xl font-extrabold text-white">총 {totalUnpaidAmount.toLocaleString()}원</div>
-
-</div>
-
-</div>
-
-<button onClick={() => setActiveTab('claims')} className="w-full sm:w-auto px-4 py-2.5 hp-primary-btn rounded-xl text-xs font-bold cursor-pointer">청구 관리 바로가기</button>
-
-</section>
-
-)}
+{activeTab !== 'admin' && (() => {
+          const activeYm = String(calendarDaysArray.find(Boolean) || getTodayKST()).slice(0, 7);
+          const [yr, mo] = activeYm.split('-');
+          const monthlyRecords = records.filter((r) => String(r.date || '').startsWith(activeYm));
+          const monthlyGross = monthlyRecords.reduce((sum, r) => sum + (Number(r.grossAmount) || 0), 0);
+          return (
+            <section className="glass-card rounded-2xl p-4 sm:p-5 border border-[#38BDF8]/30 bg-gradient-to-r from-[#8B5CF6]/15 via-[#0B1120] to-[#38BDF8]/15 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#38BDF8]/15 border border-[#38BDF8]/30 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-5 h-5 text-[#38BDF8]" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-[#38BDF8]">
+                    {yr}년 {Number(mo)}월 매출
+                  </span>
+                  <div className="text-2xl font-extrabold text-white tracking-tight">
+                    {monthlyGross.toLocaleString()}원
+                  </div>
+                </div>
+              </div>
+              <span className="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 shrink-0">
+                총 {monthlyRecords.length}건
+              </span>
+            </section>
+          );
+        })()}          
 
 {session?.user?.id && activeTab !== 'admin' && (
           <UniversalSmartUpload
@@ -4279,7 +4294,7 @@ className="w-4 h-4 text-[#8B5CF6] rounded bg-[#0B1120] border-white/20 cursor-po
 
 <div className="text-[11px] text-[#38BDF8] font-bold mt-0.5">
 
-순수익 {r.netAmount.toLocaleString()}원
+{r.grossAmount.toLocaleString()}원
 
 {r.startTime && r.startTime !== '-' && <span className="text-slate-400 font-normal ml-1.5">({r.startTime}~{r.endTime})</span>}
 
@@ -4409,7 +4424,7 @@ return (
 
 <span className="text-[8px] text-slate-400 truncate">{r.platform || '미지정'}{r.memo ? ' 📝' : ''}</span>
 
-<span className="text-[9px] text-[#38BDF8] font-bold">{(r.netAmount / 10000).toFixed(1)}만</span>
+<span className="text-[9px] text-[#38BDF8] font-bold shrink-0">{r.grossAmount.toLocaleString()}원</span>
 
 </div>
 
@@ -6333,7 +6348,46 @@ return (
 
 </main>
 
-
+{activeTab !== 'admin' && (
+          <section
+            className={`mt-4 glass-card rounded-2xl p-4 sm:p-5 border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+              unpaidRecords.length > 0
+                ? 'border-[#EC4899]/40 bg-[#EC4899]/10'
+                : 'border-emerald-500/30 bg-emerald-500/10'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              {unpaidRecords.length > 0 ? (
+                <AlertTriangle className="w-5 h-5 text-[#EC4899] shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+              )}
+              <div>
+                <span
+                  className={`text-xs font-bold ${
+                    unpaidRecords.length > 0 ? 'text-[#EC4899]' : 'text-emerald-400'
+                  }`}
+                >
+                  {unpaidRecords.length > 0
+                    ? `총 미수금 (${unpaidRecords.length}건) 회수 필요`
+                    : '총 미수금 없음 (전액 정산 완료)'}
+                </span>
+                <div className="text-xl font-extrabold text-white">
+                  총 {totalUnpaidAmount.toLocaleString()}원
+                </div>
+              </div>
+            </div>
+            {unpaidRecords.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('claims')}
+                className="w-full sm:w-auto px-4 py-2.5 hp-primary-btn rounded-xl text-xs font-bold cursor-pointer"
+              >
+                청구 관리 바로가기
+              </button>
+            )}
+          </section>
+        )}
 
 {editingMember && (
 
