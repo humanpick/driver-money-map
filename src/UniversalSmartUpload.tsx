@@ -417,7 +417,7 @@ export default function UniversalSmartUpload({
   existingExpenses,
   onUniversalSaved,
 }: UniversalSmartUploadProps) {
-  const fileInputRef = useRef<HTMLInputElement null |>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [saving, setSaving] = useState(false);
