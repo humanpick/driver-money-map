@@ -1373,7 +1373,7 @@ export default function UniversalSmartUpload({
             payment_method: d.isCashPaid ? '현금' : '현금',
             platform: d.platform,
             memo: d.memo.trim(),
-            ...(d.isCashPaid ? { paid_at: d.date } : {}),
+            ...(d.isCashPaid ? { paid_at: d.date || getTodayKST() } : {}),
           };
         });
 
