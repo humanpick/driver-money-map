@@ -1323,15 +1323,6 @@ export default function UniversalSmartUpload({
       return;
     }
 
-    const badDisp = selectedDispatches.findIndex(
-      (d) => !d.date || !d.departure.trim() || !d.destination.trim() || toNumber(d.grossAmount) <= 0
-    );
-    if (badDisp !== -1) {
-      setActiveTab('dispatches');
-      alert(`1단계 운행 일지 중 ${badDisp + 1}번째 선택 건의 일자·출발지·도착지·탁송료를 확인해 주세요.`);
-      return;
-    }
-
     setSaving(true);
     try {
       const baseTs = Date.now();
@@ -1365,11 +1356,11 @@ export default function UniversalSmartUpload({
           return {
             id: realId,
             user_id: userId,
-            date: d.date,
+            date: d.date || getTodayKST(),
             start_time: d.startTime || '-',
             end_time: d.endTime || '-',
-            departure: d.departure.trim(),
-            destination: d.destination.trim(),
+            departure: d.departure.trim() || '확인필요',
+            destination: d.destination.trim() || '확인필요',
             gross_amount: gross,
             fee_rate: feeRate,
             fuel_amount: adv.fuel,
