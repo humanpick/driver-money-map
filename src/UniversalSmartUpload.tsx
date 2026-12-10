@@ -1,0 +1,2231 @@
+import React, { useState, useRef, useMemo } from 'react';
+import {
+  Sparkles,
+  X,
+  AlertTriangle,
+  Trash2,
+  PlusCircle,
+  CheckCircle2,
+  Receipt,
+  ArrowDownCircle,
+  Ban,
+  Link2,
+  Layers,
+  RefreshCw,
+  Car,
+  Info,
+} from 'lucide-react';
+
+export interface UniversalDrivingRecord {
+  id: string;
+  userId?: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  departure: string;
+  destination: string;
+  grossAmount: number;
+  feeRate: number;
+  fuelAmount: number;
+  extraExpenseAmount: number;
+  tipAmount: number;
+  isGrossPaid: boolean;
+  isExpensePaid: boolean;
+  netAmount: number;
+  totalClaimAmount: number;
+  paymentMethod?: '현금' | '카드';
+  platform?: string;
+  memo?: string;
+  claimSentAt?: string;
+  paidAt?: string;
+}
+
+export interface UniversalExpenseRecord {
+  id: string;
+  date: string;
+  category: string;
+  amount: number;
+  memo: string;
+  platform?: string;
+}
+
+export interface UniversalRecordUpdate {
+  id: string;
+  fuelAmount?: number;
+  extraExpenseAmount?: number;
+  totalClaimAmount?: number;
+  isGrossPaid?: boolean;
+  isExpensePaid?: boolean;
+  paidAt?: string;
+}
+
+interface DraftDispatch {
+  tempId: string;
+  selected: boolean;
+  isDuplicate: boolean;
+  duplicateReason?: string;
+  platform: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  departure: string;
+  destination: string;
+  grossAmount: string;
+  feeRate: string;
+  memo: string;
+  isCashPaid: boolean;
+  uncertainFields: string[];
+}
+
+interface DraftExpense {
+  tempId: string;
+  selected: boolean;
+  source: 'RECEIPT' | 'DEDUCTION';
+  isDuplicate: boolean;
+  duplicateReason?: string;
+  date: string;
+  category: string;
+  platform: string;
+  amount: string;
+  merchant: string;
+  evidenceType: string;
+  taxHint: string;
+  costType: 'SELF' | 'ADVANCE';
+  advanceKind: 'FUEL' | 'EXTRA';
+  linkedRecordId: string;
+  count: number;
+  uncertainFields: string[];
+}
+
+interface MatchTarget {
+  recordId: string;
+  kind: 'GROSS' | 'EXPENSE' | 'BOTH';
+  label: string;
+  expectedAmount: number;
+}
+
+interface DraftDeposit {
+  tempId: string;
+  selected: boolean;
+  platform: string;
+  date: string;
+  amount: number;
+  description: string;
+  senderName: string;
+  kind: 'DEPOSIT_SETTLEMENT' | 'DEPOSIT_OTHER';
+  targets: MatchTarget[];
+  matchBadge: string;
+  matchType: 'EXACT' | 'WITHHELD' | 'BUNDLE' | 'SMALL_DIFF' | 'MANUAL' | 'UNMATCHED';
+  manualOverride: boolean;
+}
+
+interface SkippedRow {
+  tempId: string;
+  date: string;
+  amount: number;
+  description: string;
+  reason: string;
+}
+
+interface UnpaidTicket {
+  ticketKey: string;
+  recordId: string;
+  kind: 'GROSS' | 'EXPENSE';
+  date: string;
+  platform: string;
+  departure: string;
+  destination: string;
+  memo: string;
+  amount: number;
+  withheldAmount: number;
+  netAmount: number;
+  label: string;
+}
+
+interface VirtualRecord {
+  id: string;
+  date: string;
+  platform: string;
+  departure: string;
+  destination: string;
+  memo: string;
+  grossAmount: number;
+  netAmount: number;
+  fuelAmount: number;
+  extraExpenseAmount: number;
+  isGrossPaid: boolean;
+  isExpensePaid: boolean;
+  isNew: boolean;
+}
+
+interface UniversalSmartUploadProps {
+  supabase: any;
+  userId: string;
+  existingRecords: UniversalDrivingRecord[];
+  existingExpenses: UniversalExpenseRecord[];
+  onUniversalSaved: (result: {
+    addedRecords: UniversalDrivingRecord[];
+    updatedRecords: UniversalRecordUpdate[];
+    addedExpenses: UniversalExpenseRecord[];
+  }) => void;
+}
+
+const PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '티맵', '기타어플'];
+const EXPENSE_PLATFORMS = ['공통', ...PLATFORMS];
+const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세금계산서', '계좌이체', '현금'];
+
+const TAX_CATEGORIES = [
+  { value: '대중교통', label: '대중교통 (KTX·버스·지하철·택시)' },
+  { value: '숙박비', label: '숙박비 (출장 모텔·호텔)' },
+  { value: '식대', label: '식대 (휴게소·식당·음료)' },
+  { value: '주유·톨비(자비)', label: '주유·톨비 (본인부담·대납)' },
+  { value: '차량공유', label: '차량공유 (쏘카·그린카)' },
+  { value: '통신비', label: '통신비 (휴대폰·데이터)' },
+  { value: '장비·소모품', label: '장비·소모품 (충전기·근무복)' },
+  { value: '고정비', label: '고정비 (프로그램·라이센스)' },
+  { value: '보험료', label: '보험료 (탁송·산재·고용보험)' },
+  { value: '수수료·교육비', label: '수수료·교육비 (출금·안전교육)' },
+  { value: '업무추진비', label: '업무추진비 (거래처 식사)' },
+  { value: '세금/원천징수', label: '세금/원천징수 (3.3% 기납부)' },
+  { value: '기타', label: '기타 업무 경비' },
+];
+
+const getTodayKST = () => {
+  const now = new Date();
+  const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  return kst.toISOString().split('T')[0];
+};
+
+const formatComma = (val: string | number) => {
+  if (val === '' || val === null || val === undefined) return '';
+  const numStr = String(val).replace(/[^0-9]/g, '');
+  if (!numStr) return '';
+  return Number(numStr).toLocaleString('ko-KR');
+};
+
+const toNumber = (val: string | number): number => {
+  if (typeof val === 'number') return val;
+  if (!val) return 0;
+  return Number(String(val).replace(/[^0-9]/g, '')) || 0;
+};
+
+const normPlace = (s: string) =>
+  (s || '')
+    .replace(/\s+/g, '')
+    .replace(/[^가-힣a-zA-Z0-9]/g, '')
+    .slice(0, 4);
+
+const normMemoKey = (s: string) =>
+  (s || '')
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/[^가-힣a-zA-Z0-9]/g, '')
+    .slice(0, 5);
+
+const diffDays = (later: string, earlier: string): number => {
+  const a = new Date(`${later}T00:00:00`).getTime();
+  const b = new Date(`${earlier}T00:00:00`).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 999;
+  return Math.round((a - b) / 86400000);
+};
+
+const normalizeDeductionGroup = (desc: string): string => {
+  const s = desc.replace(/\s+/g, '');
+  if (s.includes('산재보험')) return '산재보험';
+  if (s.includes('고용보험')) return '고용보험';
+  if (s.includes('원천징수')) return '원천징수';
+  if (s.includes('라이센스')) return '라이센스결제';
+  if (s.includes('출금수수료')) return '출금수수료';
+  if (s.includes('출금SMS')) return '출금SMS';
+  if (s.includes('페널티') || s.includes('패널티')) return '페널티출금';
+  return desc.trim() || '기타공제';
+};
+
+const getSkipReason = (desc: string, amount: number): string => {
+  if (amount === 0) return '0원 항목';
+  const s = desc.replace(/\s+/g, '');
+  if (s.includes('운행수수료')) return '운행 일지 20% 수수료에 이미 반영됨';
+  if (s === '출금' || s.includes('계좌출금')) return '본인 계좌 이체(경비 아님)';
+  return '자동 제외 대상';
+};
+
+const prepareUniversalSlices = (
+  file: File,
+  maxWidth = 1280,
+  quality = 0.85
+): Promise<Array<{ base64: string; mimeType: string }>> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+
+        const isVeryTall = targetH > targetW * 2.5;
+        if (!isVeryTall) {
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('이미지 캔버스 초기화 실패'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          if (dataUrl.length > 2_800_000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          }
+          resolve([{ base64: dataUrl, mimeType: 'image/jpeg' }]);
+          return;
+        }
+
+        const headerH = Math.min(Math.round(targetW * 0.65), Math.round(targetH * 0.24));
+        const bodySliceH = Math.round(targetW * 1.9);
+        const overlap = Math.round(bodySliceH * 0.16);
+        const slices: Array<{ base64: string; mimeType: string }> = [];
+
+        let y = 0;
+        let safety = 0;
+        while (y < targetH && safety < 12) {
+          safety++;
+          const isFirst = y === 0;
+          const drawBodyH = Math.min(bodySliceH, targetH - y);
+          const canvasH = isFirst ? drawBodyH : headerH + drawBodyH;
+
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = canvasH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('분할 캔버스 초기화 실패'));
+            return;
+          }
+
+          if (!isFirst) {
+            ctx.drawImage(img, 0, 0, img.width, headerH / scale, 0, 0, targetW, headerH);
+            ctx.drawImage(
+              img,
+              0,
+              y / scale,
+              img.width,
+              drawBodyH / scale,
+              0,
+              headerH,
+              targetW,
+              drawBodyH
+            );
+          } else {
+            ctx.drawImage(img, 0, 0, img.width, drawBodyH / scale, 0, 0, targetW, drawBodyH);
+          }
+
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          if (dataUrl.length > 2_600_000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          }
+          slices.push({ base64: dataUrl, mimeType: 'image/jpeg' });
+
+          if (y + drawBodyH >= targetH) break;
+          y += Math.max(120, bodySliceH - overlap);
+        }
+        resolve(slices);
+      };
+      img.onerror = () => reject(new Error('이미지 로드 실패'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('파일 읽기 실패'));
+    reader.readAsDataURL(file);
+  });
+};
+
+// 1:N 묶음 입금 탐색 (2~4건 조합, 최대 24개 후보 티켓 내에서 고속 탐색)
+function findBundleCombination(
+  tickets: UnpaidTicket[],
+  targetAmount: number,
+  tolerance = 500
+): UnpaidTicket[] | null {
+  const candidates = tickets
+    .filter((t) => t.amount > 0 && t.amount < targetAmount)
+    .slice(0, 24);
+  const n = candidates.length;
+  if (n < 2) return null;
+
+  let bestCombo: UnpaidTicket[] | null = null;
+  let bestDiff = tolerance + 1;
+
+  // 2건 조합
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (candidates[i].recordId === candidates[j].recordId) continue;
+      const diff = Math.abs(candidates[i].amount + candidates[j].amount - targetAmount);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestCombo = [candidates[i], candidates[j]];
+        if (diff === 0) return bestCombo;
+      }
+    }
+  }
+  if (bestCombo) return bestCombo;
+
+  // 3건 조합
+  const limit3 = Math.min(n, 20);
+  for (let i = 0; i < limit3; i++) {
+    for (let j = i + 1; j < limit3; j++) {
+      const s2 = candidates[i].amount + candidates[j].amount;
+      if (s2 >= targetAmount + tolerance) continue;
+      for (let k = j + 1; k < limit3; k++) {
+        const diff = Math.abs(s2 + candidates[k].amount - targetAmount);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestCombo = [candidates[i], candidates[j], candidates[k]];
+          if (diff === 0) return bestCombo;
+        }
+      }
+    }
+  }
+  if (bestCombo) return bestCombo;
+
+  // 4건 조합
+  const limit4 = Math.min(n, 16);
+  for (let i = 0; i < limit4; i++) {
+    for (let j = i + 1; j < limit4; j++) {
+      const s2 = candidates[i].amount + candidates[j].amount;
+      if (s2 >= targetAmount + tolerance) continue;
+      for (let k = j + 1; k < limit4; k++) {
+        const s3 = s2 + candidates[k].amount;
+        if (s3 >= targetAmount + tolerance) continue;
+        for (let m = k + 1; m < limit4; m++) {
+          const diff = Math.abs(s3 + candidates[m].amount - targetAmount);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestCombo = [candidates[i], candidates[j], candidates[k], candidates[m]];
+            if (diff === 0) return bestCombo;
+          }
+        }
+      }
+    }
+  }
+  return bestCombo;
+}
+
+export default function UniversalSmartUpload({
+  supabase,
+  userId,
+  existingRecords,
+  existingExpenses,
+  onUniversalSaved,
+}: UniversalSmartUploadProps) {
+  const fileInputRef = useRef<HTMLInputElement null |>(null);
+  const [loading, setLoading] = useState(false);
+  const [progressText, setProgressText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'dispatches' | 'expenses' | 'deposits' | 'skipped'>(
+    'dispatches'
+  );
+
+  const [dispatches, setDispatches] = useState<DraftDispatch[]>([]);
+  const [expenses, setExpenses] = useState<DraftExpense[]>([]);
+  const [groupDeductions, setGroupDeductions] = useState(true);
+  const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
+  const [skipped, setSkipped] = useState<SkippedRow[]>([]);
+
+  // 1단계(신규 일지) + 2단계(대납 청구) + 기존 DB를 합쳐 최신 가상 운행 목록 생성
+  const buildVirtualRecords = (
+    curDispatches: DraftDispatch[],
+    curExpenses: DraftExpense[]
+  ): VirtualRecord[] => {
+    const map = new Map<string, VirtualRecord>();
+
+    existingRecords.forEach((r) => {
+      map.set(r.id, {
+        id: r.id,
+        date: r.date,
+        platform: r.platform || '미지정',
+        departure: r.departure,
+        destination: r.destination,
+        memo: r.memo || '',
+        grossAmount: r.grossAmount,
+        netAmount: r.netAmount,
+        fuelAmount: r.fuelAmount,
+        extraExpenseAmount: r.extraExpenseAmount,
+        isGrossPaid: r.isGrossPaid,
+        isExpensePaid: r.isExpensePaid,
+        isNew: false,
+      });
+    });
+
+    curDispatches
+      .filter((d) => d.selected)
+      .forEach((d) => {
+        const gross = toNumber(d.grossAmount);
+        const fee = d.platform === '기타어플' ? toNumber(d.feeRate) : 20;
+        const net = Math.round(gross - gross * (fee / 100));
+        map.set(d.tempId, {
+          id: d.tempId,
+          date: d.date,
+          platform: d.platform,
+          departure: d.departure,
+          destination: d.destination,
+          memo: d.memo,
+          grossAmount: gross,
+          netAmount: net,
+          fuelAmount: 0,
+          extraExpenseAmount: 0,
+          isGrossPaid: d.isCashPaid,
+          isExpensePaid: false,
+          isNew: true,
+        });
+      });
+
+    // 2단계에서 '대납 청구'로 운행 건에 연결된 주유/부대비 합산
+    curExpenses
+      .filter((e) => e.selected && e.costType === 'ADVANCE' && e.linkedRecordId)
+      .forEach((e) => {
+        const target = map.get(e.linkedRecordId);
+        if (!target) return;
+        const amt = toNumber(e.amount);
+        if (amt <= 0) return;
+        if (e.advanceKind === 'FUEL') target.fuelAmount += amt;
+        else target.extraExpenseAmount += amt;
+      });
+
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  };
+
+  const buildUnpaidTickets = (vRecords: VirtualRecord[]): UnpaidTicket[] => {
+    const list: UnpaidTicket[] = [];
+    vRecords.forEach((r) => {
+      const expAmt = r.fuelAmount + r.extraExpenseAmount;
+      const prefix = r.isNew ? '🆕 ' : '';
+      if (!r.isGrossPaid && r.grossAmount > 0) {
+        list.push({
+          ticketKey: `${r.id}::GROSS`,
+          recordId: r.id,
+          kind: 'GROSS',
+          date: r.date,
+          platform: r.platform,
+          departure: r.departure,
+          destination: r.destination,
+          memo: r.memo,
+          amount: r.grossAmount,
+          withheldAmount: Math.round(r.grossAmount * 0.967),
+          netAmount: r.netAmount,
+          label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임 ${r.grossAmount.toLocaleString()}원`,
+        });
+      }
+      if (!r.isExpensePaid && expAmt > 0) {
+        list.push({
+          ticketKey: `${r.id}::EXPENSE`,
+          recordId: r.id,
+          kind: 'EXPENSE',
+          date: r.date,
+          platform: r.platform,
+          departure: r.departure,
+          destination: r.destination,
+          memo: r.memo,
+          amount: expAmt,
+          withheldAmount: expAmt,
+          netAmount: expAmt,
+          label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+        });
+      }
+    });
+    return list;
+  };
+
+  // 고도화 6-케이스 입금 매칭 엔진
+  const matchDepositsEngine = (
+    rawDeposits: DraftDeposit[],
+    vRecords: VirtualRecord[]
+  ): DraftDeposit[] => {
+    const allTickets = buildUnpaidTickets(vRecords);
+    const usedTicketKeys = new Set<string>();
+
+    // 이미 수동으로 지정한 항목의 티켓은 먼저 선점
+    rawDeposits.forEach((dep) => {
+      if (dep.manualOverride) {
+        dep.targets.forEach((t) => {
+          if (t.kind === 'BOTH') {
+            usedTicketKeys.add(`${t.recordId}::GROSS`);
+            usedTicketKeys.add(`${t.recordId}::EXPENSE`);
+          } else {
+            usedTicketKeys.add(`${t.recordId}::${t.kind}`);
+          }
+        });
+      }
+    });
+
+    return rawDeposits.map((dep) => {
+      if (dep.manualOverride) return dep;
+
+      const senderClean = (dep.senderName || dep.description || '').replace(/\s+/g, '');
+      const calcKeywordBonus = (r: VirtualRecord) => {
+        if (!senderClean || senderClean.length < 2) return 0;
+        const hay = `${r.memo} ${r.departure} ${r.destination}`.replace(/\s+/g, '');
+        if (!hay) return 0;
+        const token = senderClean.replace(/\(주\)|주식회사|모터스|탁송|후불입금|완\)/g, '').slice(0, 3);
+        if (token.length >= 2 && hay.includes(token)) return 20;
+        return 0;
+      };
+
+      const calcDateBonus = (days: number) => {
+        if (days === 0) return 30;
+        if (days === 1) return 22;
+        if (days >= 2 && days <= 7) return 15;
+        if (days >= 8 && days <= 15) return 8;
+        return 2;
+      };
+
+      let bestScore = -1;
+      let bestTargets: MatchTarget[] = [];
+      let bestBadge = '미매칭 (직접 선택)';
+      let bestType: DraftDeposit['matchType'] = 'UNMATCHED';
+      let bestKeysToConsume: string[] = [];
+
+      // 1) 단건(1:1) 정밀 매칭: 합산(정액 / 3.3%+대납) → 운임 단독 → 대납 단독 → 3.3% → 순수익 → 소액차액(±1,000원)
+      for (const r of vRecords) {
+        const days = diffDays(dep.date, r.date);
+        if (days < -1 || days > 60) continue;
+
+        const grossKey = `${r.id}::GROSS`;
+        const expKey = `${r.id}::EXPENSE`;
+        const grossAvail = !r.isGrossPaid && r.grossAmount > 0 && !usedTicketKeys.has(grossKey);
+        const expAmt = r.fuelAmount + r.extraExpenseAmount;
+        const expAvail = !r.isExpensePaid && expAmt > 0 && !usedTicketKeys.has(expKey);
+        if (!grossAvail && !expAvail) continue;
+
+        const prefix = r.isNew ? '🆕 ' : '';
+        const withheldGross = Math.round(r.grossAmount * 0.967);
+        const extraBonus =
+          calcDateBonus(days) +
+          (r.platform === dep.platform ? 15 : 0) +
+          (dep.kind === 'DEPOSIT_SETTLEMENT' ? 10 : 0) +
+          calcKeywordBonus(r);
+
+        const tryCandidate = (
+          baseScore: number,
+          targets: MatchTarget[],
+          badge: string,
+          mType: DraftDeposit['matchType'],
+          keys: string[]
+        ) => {
+          const total = baseScore + extraBonus;
+          if (total > bestScore) {
+            bestScore = total;
+            bestTargets = targets;
+            bestBadge = badge;
+            bestType = mType;
+            bestKeysToConsume = keys;
+          }
+        };
+
+        // Case A: 운임 + 대납 합산 입금
+        if (grossAvail && expAvail) {
+          const combined = r.grossAmount + expAmt;
+          const combinedWithheld = withheldGross + expAmt;
+          if (dep.amount === combined) {
+            tryCandidate(
+              125,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'BOTH',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임+대납 ${combined.toLocaleString()}원`,
+                  expectedAmount: combined,
+                },
+              ],
+              '운임+대납 합산 일치',
+              'EXACT',
+              [grossKey, expKey]
+            );
+          } else if (Math.abs(dep.amount - combinedWithheld) <= 100) {
+            tryCandidate(
+              118,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'BOTH',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임(3.3%)+대납`,
+                  expectedAmount: combinedWithheld,
+                },
+              ],
+              '운임3.3%+대납 합산 일치',
+              'WITHHELD',
+              [grossKey, expKey]
+            );
+          } else if (Math.abs(dep.amount - combined) <= 1000) {
+            const diff = dep.amount - combined;
+            tryCandidate(
+              85,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'BOTH',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임+대납 ${combined.toLocaleString()}원`,
+                  expectedAmount: combined,
+                },
+              ],
+              `합산 소액차액 (${diff > 0 ? '+' : ''}${diff.toLocaleString()}원)`,
+              'SMALL_DIFF',
+              [grossKey, expKey]
+            );
+          }
+        }
+
+        // Case B: 운임 단독 입금
+        if (grossAvail) {
+          if (dep.amount === r.grossAmount) {
+            tryCandidate(
+              108,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'GROSS',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임 ${r.grossAmount.toLocaleString()}원`,
+                  expectedAmount: r.grossAmount,
+                },
+              ],
+              days === 0 ? '당일 운임 일치' : `운임 일치 (+${days}일)`,
+              'EXACT',
+              [grossKey]
+            );
+          } else if (Math.abs(dep.amount - withheldGross) <= 100) {
+            tryCandidate(
+              96,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'GROSS',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임 ${r.grossAmount.toLocaleString()}원`,
+                  expectedAmount: withheldGross,
+                },
+              ],
+              '운임 3.3% 공제 일치',
+              'WITHHELD',
+              [grossKey]
+            );
+          } else if (r.netAmount > 0 && dep.amount === r.netAmount) {
+            tryCandidate(
+              88,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'GROSS',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 순수익 ${r.netAmount.toLocaleString()}원`,
+                  expectedAmount: r.netAmount,
+                },
+              ],
+              '순수익(수수료차감) 일치',
+              'EXACT',
+              [grossKey]
+            );
+          } else if (Math.abs(dep.amount - r.grossAmount) <= 1000) {
+            const diff = dep.amount - r.grossAmount;
+            tryCandidate(
+              80,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'GROSS',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임 ${r.grossAmount.toLocaleString()}원`,
+                  expectedAmount: r.grossAmount,
+                },
+              ],
+              `운임 소액차액 (${diff > 0 ? '+' : ''}${diff.toLocaleString()}원)`,
+              'SMALL_DIFF',
+              [grossKey]
+            );
+          }
+        }
+
+        // Case C: 대납(주유/부대비) 단독 입금
+        if (expAvail) {
+          if (dep.amount === expAmt) {
+            tryCandidate(
+              104,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'EXPENSE',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+                  expectedAmount: expAmt,
+                },
+              ],
+              '대납(주유/경비) 단독 일치',
+              'EXACT',
+              [expKey]
+            );
+          } else if (Math.abs(dep.amount - expAmt) <= 1000) {
+            const diff = dep.amount - expAmt;
+            tryCandidate(
+              78,
+              [
+                {
+                  recordId: r.id,
+                  kind: 'EXPENSE',
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+                  expectedAmount: expAmt,
+                },
+              ],
+              `대납 소액차액 (${diff > 0 ? '+' : ''}${diff.toLocaleString()}원)`,
+              'SMALL_DIFF',
+              [expKey]
+            );
+          }
+        }
+      }
+
+      // 2) 단건 매칭 실패 시 1:N 묶음 입금(2~4건 합산) 자동 탐색
+      if (bestTargets.length === 0) {
+        const eligibleTickets = allTickets.filter((t) => {
+          if (usedTicketKeys.has(t.ticketKey)) return false;
+          const days = diffDays(dep.date, t.date);
+          return days >= -1 && days <= 60;
+        });
+
+        const combo = findBundleCombination(eligibleTickets, dep.amount, 500);
+        if (combo && combo.length >= 2) {
+          const sumAmt = combo.reduce((s, t) => s + t.amount, 0);
+          const diff = dep.amount - sumAmt;
+          bestTargets = combo.map((t) => ({
+            recordId: t.recordId,
+            kind: t.kind,
+            label: t.label,
+            expectedAmount: t.amount,
+          }));
+          bestKeysToConsume = combo.map((t) => t.ticketKey);
+          bestType = 'BUNDLE';
+          bestBadge =
+            diff === 0
+              ? `묶음 입금 (${combo.length}건 합산 일치)`
+              : `묶음 입금 (${combo.length}건 · 차액 ${diff > 0 ? '+' : ''}${diff}원)`;
+          bestScore = 92;
+        }
+      }
+
+      bestKeysToConsume.forEach((k) => usedTicketKeys.add(k));
+
+      return {
+        ...dep,
+        selected: bestTargets.length > 0 && (dep.kind === 'DEPOSIT_SETTLEMENT' || bestScore >= 92),
+        targets: bestTargets,
+        matchBadge: bestBadge,
+        matchType: bestType,
+      };
+    });
+  };
+
+  const virtualRecords = useMemo(
+    () => buildVirtualRecords(dispatches, expenses),
+    [dispatches, expenses, existingRecords]
+  );
+
+  const unpaidTicketOptions = useMemo(
+    () => buildUnpaidTickets(virtualRecords),
+    [virtualRecords]
+  );
+
+  const displayedExpenses = useMemo(() => {
+    if (!groupDeductions) return expenses;
+    const receipts = expenses.filter((e) => e.source === 'RECEIPT');
+    const deductions = expenses.filter((e) => e.source === 'DEDUCTION');
+    const groupedMap = new Map<string, DraftExpense>();
+
+    deductions.forEach((item) => {
+      const ym = item.date.slice(0, 7);
+      const grpName = normalizeDeductionGroup(item.merchant);
+      const key = `${item.platform}|${ym}|${grpName}`;
+      const prev = groupedMap.get(key);
+      if (!prev) {
+        groupedMap.set(key, {
+          ...item,
+          tempId: `grp_${key}`,
+          merchant: `${item.platform} ${grpName} (${ym} · 1건)`,
+          count: 1,
+        });
+      } else {
+        const nextCount = prev.count + 1;
+        const nextAmt = toNumber(prev.amount) + toNumber(item.amount);
+        groupedMap.set(key, {
+          ...prev,
+          date: item.date > prev.date ? item.date : prev.date,
+          amount: formatComma(nextAmt),
+          count: nextCount,
+          merchant: `${item.platform} ${grpName} (${ym} · ${nextCount}건 합산)`,
+        });
+      }
+    });
+
+    return [...receipts, ...Array.from(groupedMap.values())];
+  }, [expenses, groupDeductions]);
+
+  const handleRecomputeMatches = () => {
+    const vRecs = buildVirtualRecords(dispatches, expenses);
+    setDeposits((prev) => matchDepositsEngine(prev, vRecs));
+  };
+
+  const handleSwitchTab = (tab: 'dispatches' | 'expenses' | 'deposits' | 'skipped') => {
+    if (tab === 'deposits' && deposits.length > 0) {
+      const vRecs = buildVirtualRecords(dispatches, expenses);
+      setDeposits((prev) => matchDepositsEngine(prev, vRecs));
+    }
+    setActiveTab(tab);
+  };
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files: File[] = Array.from(fileList);
+    e.target.value = '';
+
+    setLoading(true);
+    const today = getTodayKST();
+    const collectedDispatches: DraftDispatch[] = [];
+    const collectedExpenses: DraftExpense[] = [];
+    const collectedDeposits: DraftDeposit[] = [];
+    const collectedSkipped: SkippedRow[] = [];
+    const seenLedgerKeys = new Set<string>();
+    const errors: string[] = [];
+
+    try {
+      for (let fIdx = 0; fIdx < files.length; fIdx++) {
+        const file = files[fIdx];
+        let slices: Array<{ base64: string; mimeType: string }> = [];
+        try {
+          slices = await prepareUniversalSlices(file);
+        } catch (err: any) {
+          errors.push(`${file.name}: ${err?.message || '이미지 준비 실패'}`);
+          continue;
+        }
+
+        for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+          setProgressText(
+            slices.length > 1
+              ? `만능 분석 중... (${fIdx + 1}/${files.length}장 · 구간 ${sIdx + 1}/${slices.length})`
+              : files.length > 1
+              ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
+              : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
+          );
+
+          try {
+            const { base64, mimeType } = slices[sIdx];
+            const res = await fetch('/api/ocr-parse', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode: 'universal', imageBase64: base64, mimeType }),
+            });
+
+            const rawText = await res.text();
+            let json: any = null;
+            try {
+              json = JSON.parse(rawText);
+            } catch {
+              errors.push(`${file.name}: 서버 응답 오류 (${res.status})`);
+              continue;
+            }
+            if (!res.ok || !json?.ok) {
+              errors.push(`${file.name}: ${json?.error || `오류 (${res.status})`}`);
+              continue;
+            }
+
+            const d = json.data || {};
+
+            // 1) 운행 일지 수집
+            const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
+            rawDispatches.forEach((raw: any, idx: number) => {
+              const date =
+                typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+                  ? raw.date
+                  : today;
+              const platform = PLATFORMS.includes(raw.platform) ? raw.platform : '로지';
+              const dep = String(raw.departure || '').trim();
+              const dst = String(raw.destination || '').trim();
+              const startTime = String(raw.startTime || '').trim();
+              const endTime = String(raw.endTime || '').trim();
+              const gross = toNumber(raw.grossAmount);
+              const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
+              const memo = String(raw.memo || '').trim();
+              const isCashPaid = Boolean(raw.isCashPaid);
+
+              const depKey = normPlace(dep);
+              const dstKey = normPlace(dst);
+
+              // 긴 스크롤 겹침 영역 완전 중복 스킵
+              const isSliceDup =
+                slices.length > 1 &&
+                collectedDispatches.some(
+                  (c) =>
+                    c.date === date &&
+                    toNumber(c.grossAmount) === gross &&
+                    ((startTime && c.startTime === startTime) ||
+                      (depKey && normPlace(c.departure) === depKey && dstKey && normPlace(c.destination) === dstKey))
+                );
+              if (isSliceDup) return;
+
+              const existsInDb = existingRecords.some((r) => {
+                if (r.date !== date || r.grossAmount !== gross || gross <= 0) return false;
+                if (startTime && r.startTime === startTime) return true;
+                const sameDep = depKey && normPlace(r.departure) === depKey;
+                const sameDst = dstKey && normPlace(r.destination) === dstKey;
+                return Boolean(sameDep || sameDst);
+              });
+
+              const existsInBatch = collectedDispatches.some((c) => {
+                if (c.date !== date || toNumber(c.grossAmount) !== gross || gross <= 0) return false;
+                if (startTime && c.startTime === startTime) return true;
+                return Boolean(
+                  depKey && normPlace(c.departure) === depKey && dstKey && normPlace(c.destination) === dstKey
+                );
+              });
+
+              const isDuplicate = existsInDb || existsInBatch;
+              const uncertainFields: string[] = Array.isArray(raw.uncertainFields)
+                ? [...raw.uncertainFields]
+                : [];
+              if (!dep && !uncertainFields.includes('departure')) uncertainFields.push('departure');
+              if (!dst && !uncertainFields.includes('destination')) uncertainFields.push('destination');
+              if (gross <= 0 && !uncertainFields.includes('grossAmount')) {
+                uncertainFields.push('grossAmount');
+              }
+
+              collectedDispatches.push({
+                tempId: `uni_disp_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                selected: !isDuplicate,
+                isDuplicate,
+                duplicateReason: existsInDb
+                  ? '기존 장부 중복 의심'
+                  : existsInBatch
+                  ? '업로드 내 중복 의심'
+                  : undefined,
+                platform,
+                date,
+                startTime,
+                endTime,
+                departure: dep,
+                destination: dst,
+                grossAmount: gross > 0 ? formatComma(gross) : '',
+                feeRate,
+                memo,
+                isCashPaid,
+                uncertainFields,
+              });
+            });
+
+            // 2) 영수증·카드 경비 수집
+            const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
+            rawExpenses.forEach((raw: any, idx: number) => {
+              const date =
+                typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+                  ? raw.date
+                  : today;
+              const category = TAX_CATEGORIES.some((c) => c.value === raw.category)
+                ? raw.category
+                : '기타';
+              const amt = toNumber(raw.amount);
+              const merchant = String(raw.merchant || '').trim();
+              const evidenceType = EVIDENCE_TYPES.includes(raw.evidenceType)
+                ? raw.evidenceType
+                : '신용카드';
+              const mKey = normMemoKey(merchant);
+
+              const isSliceDup =
+                slices.length > 1 &&
+                collectedExpenses.some(
+                  (c) =>
+                    c.source === 'RECEIPT' &&
+                    c.date === date &&
+                    toNumber(c.amount) === amt &&
+                    normMemoKey(c.merchant) === mKey
+                );
+              if (isSliceDup) return;
+
+              const existsInDb = existingExpenses.some((ex) => {
+                if (ex.date !== date || ex.amount !== amt || amt <= 0) return false;
+                const exKey = normMemoKey(ex.memo);
+                return !mKey || !exKey || exKey.includes(mKey) || mKey.includes(exKey);
+              });
+
+              const uncertainFields: string[] = Array.isArray(raw.uncertainFields)
+                ? [...raw.uncertainFields]
+                : [];
+              if (amt <= 0 && !uncertainFields.includes('amount')) uncertainFields.push('amount');
+
+              collectedExpenses.push({
+                tempId: `uni_exp_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                selected: !existsInDb,
+                source: 'RECEIPT',
+                isDuplicate: existsInDb,
+                duplicateReason: existsInDb ? '기존 경비 중복 의심' : undefined,
+                date,
+                category,
+                platform: '공통',
+                amount: amt > 0 ? formatComma(amt) : '',
+                merchant,
+                evidenceType,
+                taxHint: String(raw.taxHint || '').trim(),
+                costType: 'SELF',
+                advanceKind: merchant.includes('주유') || merchant.includes('충전') ? 'FUEL' : 'EXTRA',
+                linkedRecordId: '',
+                count: 1,
+                uncertainFields,
+              });
+            });
+
+            // 3) 마일리지·은행 입출금 내역 수집
+            const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
+            rawLedger.forEach((entry: any, idx: number) => {
+              const platform = String(entry.platform || d.ledgerPlatform || '아이콘');
+              const date =
+                typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
+                  ? entry.date
+                  : today;
+              const amount = Number(entry.amount) || 0;
+              const balance = Number(entry.balance) || 0;
+              const description = String(entry.description || '').trim();
+              const senderName = String(entry.senderName || '').trim();
+              const normDesc = description.replace(/\s+/g, '');
+
+              const dedupKey =
+                balance > 0
+                  ? `${platform}|${date}|${amount}|${balance}|${normDesc}`
+                  : `${platform}|${date}|${amount}|${normDesc}|${senderName}|${sIdx}`;
+              if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
+              seenLedgerKeys.add(dedupKey);
+
+              if (entry.kind === 'SKIP') {
+                collectedSkipped.push({
+                  tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  date,
+                  amount,
+                  description: senderName ? `${senderName} (${description})` : description,
+                  reason: getSkipReason(description, amount),
+                });
+                return;
+              }
+
+              if (entry.kind === 'EXPENSE_DEDUCTION' && amount < 0) {
+                const absAmt = Math.abs(amount);
+                const category = TAX_CATEGORIES.some((c) => c.value === entry.expenseCategory)
+                  ? entry.expenseCategory
+                  : '기타';
+                collectedExpenses.push({
+                  tempId: `uni_ded_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  selected: true,
+                  source: 'DEDUCTION',
+                  isDuplicate: false,
+                  date,
+                  category,
+                  platform: platform === '은행' ? '공통' : platform,
+                  amount: formatComma(absAmt),
+                  merchant: description,
+                  evidenceType: '계좌이체',
+                  taxHint: category === '세금/원천징수' ? '기납부세액(경비제외·환급용)' : '',
+                  costType: 'SELF',
+                  advanceKind: 'EXTRA',
+                  linkedRecordId: '',
+                  count: 1,
+                  uncertainFields: [],
+                });
+                return;
+              }
+
+              if (amount > 0) {
+                collectedDeposits.push({
+                  tempId: `uni_dep_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  selected: false,
+                  platform,
+                  date,
+                  amount,
+                  description,
+                  senderName,
+                  kind:
+                    entry.kind === 'DEPOSIT_SETTLEMENT'
+                      ? 'DEPOSIT_SETTLEMENT'
+                      : 'DEPOSIT_OTHER',
+                  targets: [],
+                  matchBadge: '매칭 계산 중',
+                  matchType: 'UNMATCHED',
+                  manualOverride: false,
+                });
+              }
+            });
+          } catch (sliceErr: any) {
+            errors.push(`${file.name}: ${sliceErr?.message || '분석 오류'}`);
+          }
+        }
+      }
+
+      if (
+        collectedDispatches.length === 0 &&
+        collectedExpenses.length === 0 &&
+        collectedDeposits.length === 0 &&
+        collectedSkipped.length === 0
+      ) {
+        alert(
+          '통합 분석 실패:\n' +
+            (errors.length > 0 ? errors.join('\n') : '이미지에서 장부 내역을 찾지 못했습니다.')
+        );
+        return;
+      }
+
+      // 1단계 일지 + 2단계 경비 기준으로 3단계 입금 자동 매칭 실행
+      const vRecs = buildVirtualRecords(collectedDispatches, collectedExpenses);
+      const matchedDeposits = matchDepositsEngine(collectedDeposits, vRecs);
+
+      setDispatches(collectedDispatches);
+      setExpenses(collectedExpenses);
+      setDeposits(matchedDeposits);
+      setSkipped(collectedSkipped);
+
+      if (collectedDispatches.length > 0) setActiveTab('dispatches');
+      else if (collectedExpenses.length > 0) setActiveTab('expenses');
+      else if (matchedDeposits.length > 0) setActiveTab('deposits');
+      else setActiveTab('skipped');
+
+      setModalOpen(true);
+
+      if (errors.length > 0) {
+        alert(`일부 이미지에서 오류가 있었습니다:\n${errors.join('\n')}`);
+      }
+    } finally {
+      setLoading(false);
+      setProgressText('');
+    }
+  };
+
+  // --- 편집 헬퍼 ---
+  const updateDispatch = (tempId: string, patch: Partial<DraftDispatch>) => {
+    setDispatches((prev) =>
+      prev.map((item) => {
+        if (item.tempId !== tempId) return item;
+        const next = { ...item, ...patch };
+        if (patch.platform && patch.platform !== '기타어플') next.feeRate = '20';
+        const keys = Object.keys(patch);
+        next.uncertainFields = item.uncertainFields.filter((f) => !keys.includes(f));
+        return next;
+      })
+    );
+  };
+
+  const updateExpense = (tempId: string, patch: Partial<DraftExpense>) => {
+    if (groupDeductions && tempId.startsWith('grp_')) {
+      // 월별 합산 그룹 편집 시 건별 보기 전환 후 반영 방지용: 해당 그룹 원천 항목들의 선택 여부/카테고리 동기화
+      const grp = displayedExpenses.find((e) => e.tempId === tempId);
+      if (!grp) return;
+      const ym = grp.date.slice(0, 7);
+      setExpenses((prev) =>
+        prev.map((item) => {
+          if (item.source !== 'DEDUCTION') return item;
+          const k = `grp_${item.platform}|${item.date.slice(0, 7)}|${normalizeDeductionGroup(item.merchant)}`;
+          if (k !== tempId) return item;
+          return {
+            ...item,
+            ...(patch.selected !== undefined ? { selected: patch.selected } : {}),
+            ...(patch.category !== undefined ? { category: patch.category } : {}),
+          };
+        })
+      );
+      return;
+    }
+
+    setExpenses((prev) =>
+      prev.map((item) => {
+        if (item.tempId !== tempId) return item;
+        const next = { ...item, ...patch };
+        const keys = Object.keys(patch);
+        next.uncertainFields = item.uncertainFields.filter((f) => !keys.includes(f));
+        return next;
+      })
+    );
+  };
+
+  const addManualTargetToDeposit = (depTempId: string, ticketKey: string) => {
+    if (!ticketKey) return;
+    const ticket = unpaidTicketOptions.find((t) => t.ticketKey === ticketKey);
+    if (!ticket) return;
+
+    setDeposits((prev) =>
+      prev.map((d) => {
+        if (d.tempId !== depTempId) return d;
+        const exists = d.targets.some(
+          (t) => t.recordId === ticket.recordId && (t.kind === ticket.kind || t.kind === 'BOTH')
+        );
+        if (exists) return d;
+        const nextTargets: MatchTarget[] = [
+          ...d.targets,
+          {
+            recordId: ticket.recordId,
+            kind: ticket.kind,
+            label: ticket.label,
+            expectedAmount: ticket.amount,
+          },
+        ];
+        return {
+          ...d,
+          selected: true,
+          targets: nextTargets,
+          matchBadge:
+            nextTargets.length > 1
+              ? `직접 묶음 매칭 (${nextTargets.length}건)`
+              : '직접 매칭됨',
+          matchType: 'MANUAL',
+          manualOverride: true,
+        };
+      })
+    );
+  };
+
+  const removeTargetFromDeposit = (depTempId: string, idx: number) => {
+    setDeposits((prev) =>
+      prev.map((d) => {
+        if (d.tempId !== depTempId) return d;
+        const nextTargets = d.targets.filter((_, i) => i !== idx);
+        return {
+          ...d,
+          selected: nextTargets.length > 0 ? d.selected : false,
+          targets: nextTargets,
+          matchBadge:
+            nextTargets.length === 0
+              ? '미매칭 (직접 선택)'
+              : nextTargets.length > 1
+              ? `직접 묶음 매칭 (${nextTargets.length}건)`
+              : '직접 매칭됨',
+          matchType: nextTargets.length === 0 ? 'UNMATCHED' : 'MANUAL',
+          manualOverride: true,
+        };
+      })
+    );
+  };
+
+  // --- 요약 집계 ---
+  const selectedDispatches = dispatches.filter((d) => d.selected);
+  const selectedSelfExpenses = displayedExpenses.filter(
+    (e) => e.selected && e.costType === 'SELF' && toNumber(e.amount) > 0
+  );
+  const selectedAdvanceExpenses = expenses.filter(
+    (e) => e.selected && e.costType === 'ADVANCE' && e.linkedRecordId && toNumber(e.amount) > 0
+  );
+  const selectedDeposits = deposits.filter((d) => d.selected && d.targets.length > 0);
+  const totalActions =
+    selectedDispatches.length +
+    selectedSelfExpenses.length +
+    selectedAdvanceExpenses.length +
+    selectedDeposits.length;
+
+  // --- 핵심: 1. 일지 → 2. 경비/대납 → 3. 입금 매칭 순차 일괄 저장 ---
+  const handleSaveAllSequentially = async () => {
+    if (saving) return;
+    if (totalActions === 0) {
+      alert('저장할 항목이 1건 이상 선택되어 있어야 합니다.');
+      return;
+    }
+
+    const badDisp = selectedDispatches.findIndex(
+      (d) => !d.date || !d.departure.trim() || !d.destination.trim() || toNumber(d.grossAmount) <= 0
+    );
+    if (badDisp !== -1) {
+      setActiveTab('dispatches');
+      alert(`1단계 운행 일지 중 ${badDisp + 1}번째 선택 건의 일자·출발지·도착지·탁송료를 확인해 주세요.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const baseTs = Date.now();
+      const tempIdToRealId = new Map<string, string>();
+      const addedRecords: UniversalDrivingRecord[] = [];
+      const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
+      const addedExpenses: UniversalExpenseRecord[] = [];
+
+      // (사전 준비) 2단계 대납 경비를 운행 ID별로 합산
+      const advanceByRecordId = new Map<string, { fuel: number; extra: number }>();
+      selectedAdvanceExpenses.forEach((e) => {
+        const prev = advanceByRecordId.get(e.linkedRecordId) || { fuel: 0, extra: 0 };
+        const amt = toNumber(e.amount);
+        if (e.advanceKind === 'FUEL') prev.fuel += amt;
+        else prev.extra += amt;
+        advanceByRecordId.set(e.linkedRecordId, prev);
+      });
+
+      // STEP 1: 신규 운행 일지 DB 저장 (현금 완납 & 대납 경비 합산 반영)
+      if (selectedDispatches.length > 0) {
+        const recordPayloads = selectedDispatches.map((d, idx) => {
+          const realId = `rec_uni_${baseTs}_${idx}`;
+          tempIdToRealId.set(d.tempId, realId);
+
+          const gross = toNumber(d.grossAmount);
+          const feeRate = d.platform === '기타어플' ? toNumber(d.feeRate) : 20;
+          const adv = advanceByRecordId.get(d.tempId) || { fuel: 0, extra: 0 };
+          const net = Math.round(gross - gross * (feeRate / 100));
+          const claimTotal = Math.round(gross + adv.fuel + adv.extra);
+
+          return {
+            id: realId,
+            user_id: userId,
+            date: d.date,
+            start_time: d.startTime || '-',
+            end_time: d.endTime || '-',
+            departure: d.departure.trim(),
+            destination: d.destination.trim(),
+            gross_amount: gross,
+            fee_rate: feeRate,
+            fuel_amount: adv.fuel,
+            extra_expense_amount: adv.extra,
+            tip_amount: 0,
+            is_gross_paid: d.isCashPaid,
+            is_expense_paid: false,
+            net_amount: net,
+            total_claim_amount: claimTotal,
+            payment_method: d.isCashPaid ? '현금' : '현금',
+            platform: d.platform,
+            memo: d.memo.trim(),
+            ...(d.isCashPaid ? { paid_at: d.date } : {}),
+          };
+        });
+
+        let { error } = await supabase.from('driving_records').insert(recordPayloads);
+        if (
+          error &&
+          ['payment_method', 'platform', 'memo', 'paid_at', 'column'].some((k) =>
+            error.message.includes(k)
+          )
+        ) {
+          const fb = recordPayloads.map((p: any) => {
+            const c = { ...p };
+            delete c.payment_method;
+            delete c.platform;
+            delete c.memo;
+            delete c.paid_at;
+            return c;
+          });
+          const retry = await supabase.from('driving_records').insert(fb);
+          error = retry.error;
+        }
+        if (error) {
+          alert('1단계 운행 일지 저장 실패: ' + error.message);
+          return;
+        }
+
+        recordPayloads.forEach((p: any) => {
+          addedRecords.push({
+            id: p.id,
+            userId: p.user_id,
+            date: p.date,
+            startTime: p.start_time,
+            endTime: p.end_time,
+            departure: p.departure,
+            destination: p.destination,
+            grossAmount: p.gross_amount,
+            feeRate: p.fee_rate,
+            fuelAmount: p.fuel_amount,
+            extraExpenseAmount: p.extra_expense_amount,
+            tipAmount: 0,
+            isGrossPaid: Boolean(p.is_gross_paid),
+            isExpensePaid: false,
+            netAmount: p.net_amount,
+            totalClaimAmount: p.total_claim_amount,
+            paymentMethod: '현금',
+            platform: p.platform,
+            memo: p.memo,
+            paidAt: p.paid_at,
+          });
+        });
+      }
+
+      // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비 업데이트
+      for (const [recId, adv] of advanceByRecordId.entries()) {
+        if (tempIdToRealId.has(recId)) continue; // 신규 운행 건은 STEP 1에서 이미 합산됨
+        const orig = existingRecords.find((r) => r.id === recId);
+        if (!orig) continue;
+        const nextFuel = orig.fuelAmount + adv.fuel;
+        const nextExtra = orig.extraExpenseAmount + adv.extra;
+        const nextClaim = orig.grossAmount + nextFuel + nextExtra;
+
+        const { error } = await supabase
+          .from('driving_records')
+          .update({
+            fuel_amount: nextFuel,
+            extra_expense_amount: nextExtra,
+            total_claim_amount: nextClaim,
+          })
+          .eq('id', recId);
+        if (error) {
+          alert(`기존 운행 건 대납 경비 합산 실패: ${error.message}`);
+          return;
+        }
+
+        updatedRecordsMap.set(recId, {
+          ...(updatedRecordsMap.get(recId) || { id: recId }),
+          fuelAmount: nextFuel,
+          extraExpenseAmount: nextExtra,
+          totalClaimAmount: nextClaim,
+        });
+      }
+
+      // STEP 2-B: 본인 경비·공제 DB 일괄 저장
+      if (selectedSelfExpenses.length > 0) {
+        const expPayloads = selectedSelfExpenses.map((e, idx) => {
+          const cleanM = e.merchant.trim() || e.category;
+          const taggedMemo =
+            e.source === 'DEDUCTION' || cleanM.startsWith('[')
+              ? cleanM
+              : `[${e.evidenceType}] ${cleanM}`;
+          return {
+            id: `exp_uni_${baseTs}_${idx}`,
+            user_id: userId,
+            date: e.date,
+            category: e.category,
+            amount: toNumber(e.amount),
+            memo: taggedMemo,
+            platform: e.platform === '은행' ? '공통' : e.platform || '공통',
+          };
+        });
+
+        let { error } = await supabase.from('expenses').insert(expPayloads);
+        if (error && error.message.includes('platform')) {
+          const fb = expPayloads.map(({ platform, ...rest }) => rest);
+          const retry = await supabase.from('expenses').insert(fb);
+          error = retry.error;
+        }
+        if (error) {
+          alert('2단계 경비 저장 실패: ' + error.message);
+          return;
+        }
+
+        expPayloads.forEach((p) => {
+          addedExpenses.push({
+            id: p.id,
+            date: p.date,
+            category: p.category,
+            amount: p.amount,
+            memo: p.memo,
+            platform: p.platform,
+          });
+        });
+      }
+
+      // STEP 3: 입금 매칭 결과 DB 완납 업데이트 (기존 DB + 방금 생성된 신규 ID 모두 지원)
+      const settleByRealId = new Map<
+        string,
+        { isGrossPaid?: boolean; isExpensePaid?: boolean; paidAt: string }
+      >();
+
+      selectedDeposits.forEach((dep) => {
+        dep.targets.forEach((t) => {
+          const realId = tempIdToRealId.get(t.recordId) || t.recordId;
+          const prev = settleByRealId.get(realId) || { paidAt: dep.date };
+          if (t.kind === 'BOTH' || t.kind === 'GROSS') prev.isGrossPaid = true;
+          if (t.kind === 'BOTH' || t.kind === 'EXPENSE') prev.isExpensePaid = true;
+          prev.paidAt = dep.date;
+          settleByRealId.set(realId, prev);
+        });
+      });
+
+      let settledCount = 0;
+      for (const [realId, patch] of settleByRealId.entries()) {
+        const dbPayload: any = { paid_at: patch.paidAt };
+        if (patch.isGrossPaid) dbPayload.is_gross_paid = true;
+        if (patch.isExpensePaid) dbPayload.is_expense_paid = true;
+
+        let { error } = await supabase
+          .from('driving_records')
+          .update(dbPayload)
+          .eq('id', realId);
+        if (error && (error.message.includes('paid_at') || error.message.includes('column'))) {
+          const { paid_at, ...fb } = dbPayload;
+          const retry = await supabase.from('driving_records').update(fb).eq('id', realId);
+          error = retry.error;
+        }
+        if (!error) {
+          settledCount++;
+          // 신규 추가 목록에 있으면 그 객체도 즉시 완납 상태로 반영
+          const addedIdx = addedRecords.findIndex((r) => r.id === realId);
+          if (addedIdx !== -1) {
+            addedRecords[addedIdx] = {
+              ...addedRecords[addedIdx],
+              isGrossPaid: patch.isGrossPaid ? true : addedRecords[addedIdx].isGrossPaid,
+              isExpensePaid: patch.isExpensePaid ? true : addedRecords[addedIdx].isExpensePaid,
+              paidAt: patch.paidAt,
+            };
+          } else {
+            updatedRecordsMap.set(realId, {
+              ...(updatedRecordsMap.get(realId) || { id: realId }),
+              ...(patch.isGrossPaid ? { isGrossPaid: true } : {}),
+              ...(patch.isExpensePaid ? { isExpensePaid: true } : {}),
+              paidAt: patch.paidAt,
+            });
+          }
+        }
+      }
+
+      onUniversalSaved({
+        addedRecords,
+        updatedRecords: Array.from(updatedRecordsMap.values()),
+        addedExpenses,
+      });
+
+      setModalOpen(false);
+      setDispatches([]);
+      setExpenses([]);
+      setDeposits([]);
+      setSkipped([]);
+
+      alert(
+        `통합 장부 반영 완료!\n• 운행 일지 등록: ${addedRecords.length}건\n• 경비·공제 등록: ${addedExpenses.length}건${
+          selectedAdvanceExpenses.length > 0 ? ` (대납 합산 ${selectedAdvanceExpenses.length}건)` : ''
+        }\n• 입금 완료 처리: ${settledCount}건`
+      );
+    } catch (err: any) {
+      alert('통합 저장 중 오류: ' + (err?.message || '알 수 없는 오류'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleFilesSelected}
+        className="hidden"
+      />
+
+      <button
+        type="button"
+        disabled={loading}
+        onClick={() => fileInputRef.current?.click()}
+        className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#8B5CF6]/25 via-[#38BDF8]/20 to-[#EC4899]/25 hover:from-[#8B5CF6]/35 hover:via-[#38BDF8]/30 hover:to-[#EC4899]/35 border border-[#8B5CF6]/50 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-[0_0_18px_rgba(139,92,246,0.2)]"
+      >
+        <Sparkles className="w-4 h-4 text-[#38BDF8] shrink-0"/>
+        {loading
+          ? progressText || 'AI가 스샷·영수증 통합 분석 중...'
+          : '📸 만능 통합 업로드 (콜 내역 · 영수증/카드 · 마일리지/은행 입금 한 번에)'}
+      </button>
+
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-sm"
+          onClick={() => !saving && setModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-5xl glass-card rounded-2xl p-4 sm:p-6 shadow-2xl relative max-h-[92vh] flex flex-col border border-[#8B5CF6]/50"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* 모달 헤더 */}
+            <div className="flex items-start justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#38BDF8]"/>
+                  만능 통합 정리 (1. 일지 → 2. 경비 → 3. 입금 매칭)
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-1">
+                  올리신 스샷을 자동 분류했습니다. 확인 후 아래 버튼 한 번으로 순서대로 장부에 반영합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5"/>
+              </button>
+            </div>
+
+            {/* 4개 단계 탭 */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-3">
+              <button
+                type="button"
+                onClick={() => handleSwitchTab('dispatches')}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                  activeTab === 'dispatches'
+                    ? 'bg-[#8B5CF6]/25 border-[#8B5CF6] text-white'
+                    : 'bg-[#0B1120] border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Car className="w-3.5 h-3.5 text-[#C4B5FD]"/>
+                1. 일지 ({selectedDispatches.length}/{dispatches.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchTab('expenses')}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                  activeTab === 'expenses'
+                    ? 'bg-[#EC4899]/25 border-[#EC4899] text-[#F472B6]'
+                    : 'bg-[#0B1120] border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5"/>
+                2. 경비 ({selectedSelfExpenses.length + selectedAdvanceExpenses.length}/{displayedExpenses.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchTab('deposits')}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                  activeTab === 'deposits'
+                    ? 'bg-[#38BDF8]/25 border-[#38BDF8] text-[#38BDF8]'
+                    : 'bg-[#0B1120] border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <ArrowDownCircle className="w-3.5 h-3.5"/>
+                3. 입금매칭 ({selectedDeposits.length}/{deposits.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchTab('skipped')}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                  activeTab === 'skipped'
+                    ? 'bg-white/15 border-white/40 text-white'
+                    : 'bg-[#0B1120] border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Ban className="w-3.5 h-3.5"/>
+                자동 제외 ({skipped.length})
+              </button>
+            </div>
+
+            {/* ================= TAB 1: 운행 일지 ================= */}
+            {activeTab === 'dispatches' && (
+              <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
+                {dispatches.length === 0 ? (
+                  <div className="text-center py-10 text-slate-400 text-xs">
+                    이번 업로드에서 인식된 운행 일지가 없습니다.
+                  </div>
+                ) : (
+                  dispatches.map((item, idx) => (
+                    <div
+                      key={item.tempId}
+                      className={`p-3.5 rounded-xl border space-y-2 ${
+                        item.isDuplicate
+                          ? 'bg-[#EC4899]/10 border-[#EC4899]/40'
+                          : item.uncertainFields.length > 0
+                          ? 'bg-amber-500/10 border-amber-400/50'
+                          : item.selected
+                          ? 'bg-[#0B1120] border-[#8B5CF6]/40'
+                          : 'bg-[#0B1120]/60 border-white/10 opacity-60'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={item.selected}
+                            onChange={(e) => updateDispatch(item.tempId, { selected: e.target.checked })}
+                            className="w-4 h-4 rounded text-[#8B5CF6] cursor-pointer"
+                          />
+                          <span className="text-xs font-extrabold text-white">#{idx + 1}</span>
+                          {item.isDuplicate && (
+                            <span className="px-2 py-0.5 rounded bg-[#EC4899] text-white text-[10px] font-extrabold flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3"/> {item.duplicateReason}
+                            </span>
+                          )}
+                          <label className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.isCashPaid}
+                              onChange={(e) =>
+                                updateDispatch(item.tempId, { isCashPaid: e.target.checked })
+                              }
+                              className="w-3 h-3 rounded text-emerald-400 cursor-pointer"
+                            />
+                            💵 현금 즉시완납
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDispatches((prev) => prev.filter((d) => d.tempId !== item.tempId))
+                          }
+                          className="text-slate-400 hover:text-[#EC4899] p-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4"/>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-2">
+                          <select
+                            value={item.platform}
+                            onChange={(e) => updateDispatch(item.tempId, { platform: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          >
+                            {PLATFORMS.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <input
+                            type="date"
+                            value={item.date}
+                            onChange={(e) => updateDispatch(item.tempId, { date: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <input
+                            type="text"
+                            value={item.departure}
+                            onChange={(e) => updateDispatch(item.tempId, { departure: e.target.value })}
+                            placeholder="출발지"
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <input
+                            type="text"
+                            value={item.destination}
+                            onChange={(e) =>
+                              updateDispatch(item.tempId, { destination: e.target.value })
+                            }
+                            placeholder="도착지"
+                            className="w-full px-2 py-1.5 rounded-lg text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <input
+                            type="text"
+                            value={item.grossAmount}
+                            onChange={(e) =>
+                              updateDispatch(item.tempId, {
+                                grossAmount: formatComma(e.target.value),
+                              })
+                            }
+                            placeholder="탁송료"
+                            className="w-full px-2 py-1.5 rounded-lg text-xs text-right"
+                          />
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={item.memo}
+                        onChange={(e) => updateDispatch(item.tempId, { memo: e.target.value })}
+                        placeholder="메모 (상황실·조건·차량번호 등)"
+                        className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* ================= TAB 2: 경비 · 공제 ================= */}
+            {activeTab === 'expenses' && (
+              <>
+                {expenses.some((e) => e.source === 'DEDUCTION') && (
+                  <div className="flex items-center justify-between bg-[#0B1120] border border-white/10 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
+                    <span className="text-slate-300">마일리지 공제(산재·고용·원천징수) 표시:</span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setGroupDeductions(true)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1 ${
+                          groupDeductions ? 'bg-[#8B5CF6] text-white' : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3"/> 월별 합산
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGroupDeductions(false)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          !groupDeductions ? 'bg-[#8B5CF6] text-white' : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        건별 전체
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
+                  {displayedExpenses.length === 0 ? (
+                    <div className="text-center py-10 text-slate-400 text-xs">
+                      이번 업로드에서 인식된 경비·공제 내역이 없습니다.
+                    </div>
+                  ) : (
+                    displayedExpenses.map((item) => (
+                      <div
+                        key={item.tempId}
+                        className={`p-3 rounded-xl border space-y-2 ${
+                          item.isDuplicate
+                            ? 'bg-[#EC4899]/10 border-[#EC4899]/40'
+                            : item.selected
+                            ? 'bg-[#0B1120] border-[#EC4899]/35'
+                            : 'bg-[#0B1120]/60 border-white/10 opacity-60'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={item.selected}
+                              onChange={(e) =>
+                                updateExpense(item.tempId, { selected: e.target.checked })
+                              }
+                              className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                            />
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                item.source === 'DEDUCTION'
+                                  ? 'bg-[#8B5CF6]/20 text-[#C4B5FD]'
+                                  : 'bg-[#EC4899]/20 text-[#F472B6]'
+                              }`}
+                            >
+                              {item.source === 'DEDUCTION' ? '마일리지 공제' : '영수증/카드'}
+                            </span>
+                            {item.source === 'RECEIPT' && (
+                              <div className="flex rounded-lg overflow-hidden border border-white/15">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateExpense(item.tempId, {
+                                      costType: 'SELF',
+                                      linkedRecordId: '',
+                                    })
+                                  }
+                                  className={`px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                    item.costType === 'SELF'
+                                      ? 'bg-[#38BDF8] text-[#0B1120]'
+                                      : 'bg-[#0B1120] text-slate-400'
+                                  }`}
+                                >
+                                  내 경비
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateExpense(item.tempId, { costType: 'ADVANCE' })
+                                  }
+                                  className={`px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                    item.costType === 'ADVANCE'
+                                      ? 'bg-[#EC4899] text-white'
+                                      : 'bg-[#0B1120] text-slate-400'
+                                  }`}
+                                >
+                                  대납 청구(운행 합산)
+                                </button>
+                              </div>
+                            )}
+                            {item.taxHint && (
+                              <span className="text-[10px] text-slate-300 flex items-center gap-1">
+                                <Info className="w-3 h-3 text-[#38BDF8]"/> {item.taxHint}
+                              </span>
+                            )}
+                          </div>
+                          {!item.tempId.startsWith('grp_') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpenses((prev) => prev.filter((e) => e.tempId !== item.tempId))
+                              }
+                              className="text-slate-400 hover:text-[#EC4899] p-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4"/>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-3">
+                            <input
+                              type="date"
+                              value={item.date}
+                              disabled={item.tempId.startsWith('grp_')}
+                              onChange={(e) => updateExpense(item.tempId, { date: e.target.value })}
+                              className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <select
+                              value={item.category}
+                              onChange={(e) =>
+                                updateExpense(item.tempId, { category: e.target.value })
+                              }
+                              className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            >
+                              {TAX_CATEGORIES.map((c) => (
+                                <option key={c.value} value={c.value}>
+                                  {c.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <input
+                              type="text"
+                              value={item.amount}
+                              disabled={item.tempId.startsWith('grp_')}
+                              onChange={(e) =>
+                                updateExpense(item.tempId, { amount: formatComma(e.target.value) })
+                              }
+                              className="w-full px-2 py-1.5 rounded-lg text-xs text-right"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="text"
+                              value={item.merchant}
+                              disabled={item.tempId.startsWith('grp_')}
+                              onChange={(e) =>
+                                updateExpense(item.tempId, { merchant: e.target.value })
+                              }
+                              placeholder="상호/내용"
+                              className="w-full px-2 py-1.5 rounded-lg text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        {item.costType === 'ADVANCE' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+                            <div className="sm:col-span-3">
+                              <select
+                                value={item.advanceKind}
+                                onChange={(e) =>
+                                  updateExpense(item.tempId, {
+                                    advanceKind: e.target.value as 'FUEL' | 'EXTRA',
+                                  })
+                                }
+                                className="w-full px-2 py-1.5 rounded-lg text-xs"
+                              >
+                                <option value="FUEL">대납 주유비</option>
+                                <option value="EXTRA">대납 톨비/부대비</option>
+                              </select>
+                            </div>
+                            <div className="sm:col-span-9">
+                              <select
+                                value={item.linkedRecordId}
+                                onChange={(e) =>
+                                  updateExpense(item.tempId, { linkedRecordId: e.target.value })
+                                }
+                                className="w-full px-2 py-1.5 rounded-lg text-xs"
+                              >
+                                <option value="">-- 합산할 운행 건 선택 (선택 시 3단계 입금매칭 자동 반영) --</option>
+                                {virtualRecords.slice(0, 60).map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.isNew ? '🆕 ' : ''}[{r.date}] {r.departure}→{r.destination} (운임{' '}
+                                    {r.grossAmount.toLocaleString()}원)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ================= TAB 3: 고도화 입금 매칭 ================= */}
+            {activeTab === 'deposits' && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-white/10 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
+                  <span className="text-slate-300">
+                    미수금 티켓 <strong className="text-white">{unpaidTicketOptions.length}개</strong> 대상
+                    (합산·단독·3.3%·소액차액·1:N 묶음 자동매칭)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRecomputeMatches}
+                    className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3"/> 매칭 다시 계산
+                  </button>
+                </div>
+
+                <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
+                  {deposits.length === 0 ? (
+                    <div className="text-center py-10 text-slate-400 text-xs">
+                      이번 업로드에서 인식된 입금 내역이 없습니다.
+                    </div>
+                  ) : (
+                    deposits.map((dep) => {
+                      const matched = dep.targets.length > 0;
+                      const sumExpected = dep.targets.reduce((s, t) => s + t.expectedAmount, 0);
+                      const diff = matched ? dep.amount - sumExpected : 0;
+
+                      return (
+                        <div
+                          key={dep.tempId}
+                          className={`p-3.5 rounded-xl border space-y-2.5 ${
+                            dep.selected && matched
+                              ? 'bg-[#0B1120] border-[#38BDF8]/50'
+                              : !matched
+                              ? 'bg-amber-500/10 border-amber-400/40'
+                              : 'bg-[#0B1120]/60 border-white/10 opacity-70'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={dep.selected}
+                                disabled={!matched}
+                                onChange={(e) =>
+                                  setDeposits((prev) =>
+                                    prev.map((d) =>
+                                      d.tempId === dep.tempId
+                                        ? { ...d, selected: e.target.checked }
+                                        : d
+                                    )
+                                  )
+                                }
+                                className="w-4 h-4 rounded text-[#38BDF8] cursor-pointer disabled:opacity-40"
+                              />
+                              <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200 text-[10px] font-bold">
+                                {dep.platform}
+                              </span>
+                              <span className="text-xs font-bold text-slate-200">{dep.date}</span>
+                              {dep.senderName && (
+                                <span className="px-2 py-0.5 rounded bg-[#8B5CF6]/20 text-[#C4B5FD] text-[10px] font-bold">
+                                  입금자: {dep.senderName}
+                                </span>
+                              )}
+                              <span className="text-xs text-slate-300">{dep.description}</span>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-extrabold text-[#38BDF8]">
+                                +{dep.amount.toLocaleString()}원
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
+                                  dep.matchType === 'BUNDLE'
+                                    ? 'bg-[#8B5CF6]/25 text-[#C4B5FD] border border-[#8B5CF6]/50'
+                                    : matched
+                                    ? 'bg-[#38BDF8]/20 text-[#38BDF8] border border-[#38BDF8]/40'
+                                    : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                                }`}
+                              >
+                                <Link2 className="w-3 h-3"/> {dep.matchBadge}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* 매칭된 티켓 칩 목록 (1:1 또는 1:N 묶음 표시) */}
+                          {dep.targets.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {dep.targets.map((t, idx) => (
+                                <span
+                                  key={`${t.recordId}_${t.kind}_${idx}`}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] text-white font-semibold"
+                                >
+                                  {t.label}
+                                  <button
+                                    type="button"
+                                    onClick={() => removeTargetFromDeposit(dep.tempId, idx)}
+                                    className="text-slate-300 hover:text-[#EC4899] cursor-pointer"
+                                    title="매칭 해제"
+                                  >
+                                    <X className="w-3.5 h-3.5"/>
+                                  </button>
+                                </span>
+                              ))}
+                              {Math.abs(diff) > 0 && (
+                                <span className="inline-flex items-center px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                                  차액 {diff > 0 ? `+${diff.toLocaleString()}` : diff.toLocaleString()}원
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {/* 수동 티켓 추가(1:N 묶음 포함) 드롭다운 */}
+                          <select
+                            value=""
+                            onChange={(e) => addManualTargetToDeposit(dep.tempId, e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                          >
+                            <option value="">
+                              + 매칭할 미수금 티켓 추가 / 연결하기 (운임·대납 개별 또는 여러 건 묶음 가능)
+                            </option>
+                            {unpaidTicketOptions.map((opt) => (
+                              <option key={opt.ticketKey} value={opt.ticketKey}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ================= TAB 4: 자동 제외 ================= */}
+            {activeTab === 'skipped' && (
+              <div className="overflow-y-auto pr-1 space-y-1.5 flex-1">
+                {skipped.length === 0 ? (
+                  <div className="text-center py-10 text-slate-400 text-xs">
+                    자동 제외된 항목이 없습니다.
+                  </div>
+                ) : (
+                  skipped.map((s) => (
+                    <div
+                      key={s.tempId}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#0B1120]/70 border border-white/10 text-xs"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-slate-400">{s.date}</span>
+                        <span className="text-slate-200 font-bold">{s.description}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-400 text-[11px]">{s.reason}</span>
+                        <span className="text-slate-300 font-bold">
+                          {s.amount.toLocaleString()}원
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* 하단 통합 실행 바 */}
+            <div className="mt-4 pt-3 border-t border-white/10 flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4"/> 스샷 다시 올리기
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setModalOpen(false)}
+                className="px-4 py-2.5 bg-[#0B1120] border border-white/15 hover:bg-white/10 text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={saving || totalActions === 0}
+                onClick={handleSaveAllSequentially}
+                className="flex-1 py-2.5 hp-primary-btn rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4"/>
+                {saving
+                  ? '일지 → 경비 → 입금매칭 순서대로 저장 중...'
+                  : `한 번에 저장 (일지 ${selectedDispatches.length} · 경비 ${
+                      selectedSelfExpenses.length + selectedAdvanceExpenses.length
+                    } · 입금 ${selectedDeposits.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
