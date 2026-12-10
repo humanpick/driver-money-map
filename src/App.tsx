@@ -3592,7 +3592,7 @@ return (
             existingExpenses={expenses}
             onUniversalSaved={({ addedRecords, updatedRecords, addedExpenses }) => {
               if (addedRecords.length > 0 || updatedRecords.length > 0) {
-                const updMap = new Map(updatedRecords.map((u) => [u.id, u]));
+                const updMap = new globalThis.Map(updatedRecords.map((u) => [u.id, u]));
                 setRecords((prev) => {
                   const patched = prev.map((r) => {
                     const u = updMap.get(r.id);
