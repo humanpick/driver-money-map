@@ -26,6 +26,8 @@ import MileageSettlementUpload from './MileageSettlementUpload';
 
 import ExpenseReceiptUpload, { TAX_EXPENSE_CATEGORIES } from './ExpenseReceiptUpload';
 
+import UniversalSmartUpload from './UniversalSmartUpload';
+
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -3582,7 +3584,35 @@ return (
 
 )}
 
-
+{session?.user?.id && activeTab !== 'admin' && (
+          <UniversalSmartUpload addedExpenses addedRecords, existingExpenses="{expenses}" existingRecords="{records}" onUniversalSaved="{({" supabase="{supabase}" updatedRecords, userId="{session.user.id}"> {
+              if (addedRecords.length > 0 || updatedRecords.length > 0) {
+                const updMap = new Map(updatedRecords.map((u) => [u.id, u]));
+                setRecords((prev) => {
+                  const patched = prev.map((r) => {
+                    const u = updMap.get(r.id);
+                    if (!u) return r;
+                    return {
+                      ...r,
+                      ...(u.fuelAmount !== undefined ? { fuelAmount: u.fuelAmount } : {}),
+                      ...(u.extraExpenseAmount !== undefined ? { extraExpenseAmount: u.extraExpenseAmount } : {}),
+                      ...(u.totalClaimAmount !== undefined ? { totalClaimAmount: u.totalClaimAmount } : {}),
+                      ...(u.isGrossPaid !== undefined ? { isGrossPaid: u.isGrossPaid } : {}),
+                      ...(u.isExpensePaid !== undefined ? { isExpensePaid: u.isExpensePaid } : {}),
+                      ...(u.paidAt !== undefined ? { paidAt: u.paidAt } : {}),
+                    };
+                  });
+                  return [...addedRecords, ...patched].sort((a, b) => a.date.localeCompare(b.date));
+                });
+              }
+              if (addedExpenses.length > 0) {
+                setExpenses((prev) =>
+                  [...prev, ...addedExpenses].sort((a, b) => a.date.localeCompare(b.date))
+                );
+              }
+            }}
+          />
+        )}
 
 <div className="bg-[#0B1120] p-1.5 rounded-2xl border border-white/10 shadow-lg">
 
