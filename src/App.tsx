@@ -3597,8 +3597,8 @@ return (
               </span>
             </section>
           );
-        })()}          
-
+        })()}
+          
 {session?.user?.id && activeTab !== 'admin' && (
           <UniversalSmartUpload
             supabase={supabase}
