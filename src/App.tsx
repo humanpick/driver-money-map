@@ -3754,11 +3754,7 @@ return (
                     </div>
                     <div className="sm:col-span-8">
                       <label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 분류</label>
-                      <select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-2.5 py-2.5 rounded-lg text-xs">
-                        {TAX_EXPENSE_CATEGORIES.map((c) => (
-                          <option key={c.value} value={c.value}>{c.label}</option>
-                        ))}
-                      </select>
+                    <select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-3 py-2.5 rounded-lg"><option value="대중교통">대중교통 (버스/지하철/택시)</option><option value="식대">식대/간식</option><option value="차량공유">차량공유 (쏘카/그린카)</option><option value="고정비">고정비 (프로그램/보험)</option><option value="기타">기타 경비</option></select>
                     </div>
                   </div>
                   <div>
