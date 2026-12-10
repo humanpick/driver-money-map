@@ -3585,7 +3585,12 @@ return (
 )}
 
 {session?.user?.id && activeTab !== 'admin' && (
-          <UniversalSmartUpload addedExpenses addedRecords, existingExpenses="{expenses}" existingRecords="{records}" onUniversalSaved="{({" supabase="{supabase}" updatedRecords, userId="{session.user.id}"> {
+          <UniversalSmartUpload
+            supabase={supabase}
+            userId={session.user.id}
+            existingRecords={records}
+            existingExpenses={expenses}
+            onUniversalSaved={({ addedRecords, updatedRecords, addedExpenses }) => {
               if (addedRecords.length > 0 || updatedRecords.length > 0) {
                 const updMap = new Map(updatedRecords.map((u) => [u.id, u]));
                 setRecords((prev) => {
