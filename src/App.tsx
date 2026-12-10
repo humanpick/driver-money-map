@@ -4598,46 +4598,36 @@ return (
 
 
 <form onSubmit={handleAddExpense} className="space-y-3.5 mt-4">
-
-<div><label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 일자</label><input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" /></div>
-
-<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-
-<div>
-
-<label className="block text-[11px] font-semibold text-slate-300 mb-1">프로그램 귀속</label>
-
-<select value={expPlatform} onChange={(e) => setExpPlatform(e.target.value)} className="w-full px-3 py-2.5 rounded-lg">
-
-{EXPENSE_PLATFORMS.map(p => <option key={p} value={p}>{p}</option>)}
-
-</select>
-
-</div>
-
-<div>
-
-<label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 분류</label>
-
-<select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-3 py-2.5 rounded-lg"><option value="대중교통">대중교통 (버스/지하철/택시)</option><option value="식대">식대/간식</option><option value="차량공유">차량공유 (쏘카/그린카)</option><option value="고정비">고정비 (프로그램/보험)</option><option value="기타">기타 경비</option></select>
-
-<select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-3 py-2.5 rounded-lg">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 일자</label>
+                    <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-lg" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">프로그램 귀속</label>
+                      <select value={expPlatform} onChange={(e) => setExpPlatform(e.target.value)} className="w-full px-2.5 py-2.5 rounded-lg text-xs">
+                        {EXPENSE_PLATFORMS.map(p => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-8">
+                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 분류</label>
+                      <select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full px-2.5 py-2.5 rounded-lg text-xs">
                         {TAX_EXPENSE_CATEGORIES.map((c) => (
                           <option key={c.value} value={c.value}>{c.label}</option>
                         ))}
                       </select>
-  
-</div>
-
-</div>
-
-<div><label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 금액(원)</label><input type="text" placeholder="금액 입력" value={expAmount} onChange={(e) => setExpAmount(formatNumberWithComma(e.target.value))} required className="w-full px-3 py-2.5 rounded-lg text-right" /></div>
-
-<div><label className="block text-[11px] font-semibold text-slate-300 mb-1">상세 메모 (선택)</label><input type="text" placeholder="예: 경기K패스, 광역버스" value={expMemo} onChange={(e) => setExpMemo(e.target.value)} className="w-full px-3 py-2.5 rounded-lg" /></div>
-
-<button type="submit" className="w-full py-3.5 hp-primary-btn font-bold rounded-lg text-xs cursor-pointer mt-2">경비 등록하기</button>
-
-</form>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">지출 금액(원)</label>
+                    <input type="text" placeholder="금액 입력" value={expAmount} onChange={(e) => setExpAmount(formatNumberWithComma(e.target.value))} required className="w-full px-3 py-2.5 rounded-lg text-right" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">상세 메모 (선택)</label>
+                    <input type="text" placeholder="예: 경기K패스, 광역버스" value={expMemo} onChange={(e) => setExpMemo(e.target.value)} className="w-full px-3 py-2.5 rounded-lg" />
+                  </div>
+                  <button type="submit" className="w-full py-3.5 hp-primary-btn font-bold rounded-lg text-xs cursor-pointer mt-2">경비 등록하기</button>
+                </form>
 
 </div>
 
