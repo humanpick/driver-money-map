@@ -4,6 +4,8 @@ declare const process: {
 
 const VALID_PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '티맵', '기타어플'];
 
+const OPENMILE_PATTERN = /헤이딜러|현대\s*인증\s*중고|오픈마일|openmile/i;
+
 const VALID_EXPENSE_CATEGORIES = [
   '대중교통',
   '숙박비',
@@ -22,10 +24,14 @@ const VALID_EXPENSE_CATEGORIES = [
 
 const VALID_EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세금계산서', '계좌이체', '현금'];
 
+function isOpenmileText(...texts: Array<string | undefined | null>): boolean {
+  return texts.some((t) => OPENMILE_PATTERN.test(String(t || '')));
+}
+
 function sanitizeApiKey(raw?: string): string {
   return String(raw || '')
     .trim()
-    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/^['"]+|['"]+\$/g, '')
     .replace(/^GEMINI_API_KEY\s*=\s*/i, '')
     .trim();
 }
@@ -104,19 +110,24 @@ function normalizeSignedAmount(val: any): number {
 }
 
 function normalizeDispatchItem(raw: any, todayKST: string) {
-  const platform = VALID_PLATFORMS.includes(raw?.platform) ? raw.platform : '로지';
   const date = normalizeDate(raw?.date, todayKST);
   const startTime = normalizeTime(raw?.startTime);
   const endTime = normalizeTime(raw?.endTime);
   const departure = String(raw?.departure || '').trim();
   const destination = String(raw?.destination || '').trim();
   const grossAmount = normalizeGrossAmount(raw?.grossAmount);
+  const memo = String(raw?.memo || '').trim();
+
+  let platform = VALID_PLATFORMS.includes(raw?.platform) ? raw.platform : '로지';
+  if (isOpenmileText(raw?.platform, departure, destination, memo)) {
+    platform = '오픈마일';
+  }
+
   const feeRateNum = Number(raw?.feeRate);
   const feeRate =
     platform === '기타어플' && Number.isFinite(feeRateNum) && feeRateNum >= 0 && feeRateNum <= 50
       ? feeRateNum
       : 20;
-  const memo = String(raw?.memo || '').trim();
   const isCashPaid =
     Boolean(raw?.isCashPaid) || /\[현금\]|현금결제|현장현금|현금수령/.test(memo);
 
@@ -179,10 +190,12 @@ function classifyMileageEntry(rawDesc: string, amount: number, platform = '아�
   if (amount > 0) {
     if (
       platform === '은행' ||
+      platform === '오픈마일' ||
       desc.includes('후불입금') ||
       desc.includes('완)후불') ||
       desc.includes('운임입금') ||
-      desc.includes('타사입금')
+      desc.includes('타사입금') ||
+      desc.includes('정산')
     ) {
       return { kind: 'DEPOSIT_SETTLEMENT' };
     }
@@ -216,7 +229,11 @@ function buildDispatchRules(todayKST: string): string {
   return `
 [한국 탁송/대리 앱 배차·운행 내역 규칙]
 오늘 날짜(KST)는 ${todayKST}이다.
-1. 플랫폼: "I-Driver"/노란 배차팝업/상단 노란 "정산"+"운행내역" → "아이콘", "상황실/이용개시번호/적요" 또는 연두색 "과거오더" → "로지", 그 외 "오픈마일"|"카카오T"|"티맵"|"기타어플".
+1. 플랫폼 (최우선 판별 순서):
+   - 화면 전체에 "오픈마일", "헤이딜러", "현대인증중고"(또는 "현대 인증중고") 오더/문구가 1건이라도 포함되어 있으면 반드시 "오픈마일" 내역서다. 해당 화면의 모든 행을 "오픈마일"로 통일해라(절대 "아이콘"으로 분류하지 말 것).
+   - "I-Driver"/노란 배차팝업/상단 노란 "정산"+"운행내역" → "아이콘"
+   - "상황실/이용개시번호/적요" 또는 연두색 "과거오더" → "로지"
+   - 그 외 "카카오T" | "티맵" | "기타어플".
 2. 날짜: 상단 조회 기간 연도를 MM-DD/MM/DD와 결합해 "YYYY-MM-DD". 없으면 올해(${todayKST.slice(0, 4)}).
 3. 시각: 로지 과거오더 "배차"→startTime, "완료"→endTime. 아이콘 일자 아랫줄→startTime. 상태바 시계 금지.
 4. 요금(grossAmount): 로지 과거오더("150-", "140-") 및 아이콘 운행내역("140", "195")는 천원 단위이므로 반드시 1,000을 곱해 원 단위 정수로 반환. 로지 상세의 "입금액(20%)"은 grossAmount로 쓰지 말 것.
@@ -288,12 +305,13 @@ export default async function handler(req: any, res: any) {
 먼저 이 이미지가 아래 3가지 중 어떤 화면인지 정확히 판별하고, 해당하는 배열에만 데이터를 빠짐없이 채워라(해당하지 않는 배열은 빈 배열 []).
 
 [유형 A: 배차·운행 내역 (docType: "DISPATCH")]
-- 콜 상세, 배차 수락 팝업, 로지 과거오더 표, 아이콘 운행내역 표, 오픈마일/카카오T/티맵 운행 내역
+- 콜 상세, 배차 수락 팝업, 로지 과거오더 표, 아이콘 운행내역 표, 오픈마일(헤이딜러·현대인증중고 포함)/카카오T/티맵 운행 내역
 ${buildDispatchRules(todayKST)}
 
 [유형 B: 마일리지 입출금 내역 또는 은행 계좌 입출금 내역 (docType: "LEDGER")]
+- 오픈마일 정산/입출금 내역("오픈마일", "헤이딜러", "현대인증중고" 포함 시 반드시 "오픈마일")
 - 아이콘 노란색 "정산/입출금 내역", 로지 연두색 "입출금내역", 또는 시중은행/카카오뱅크/토스뱅크/신한/국민/농협/기업 등의 계좌 입출금 내역 스샷
-- 플랫폼 판별: 아이콘→"아이콘", 로지→"로지", 은행/계좌→"은행"
+- 플랫폼 판별: 오픈마일/헤이딜러/현대인증중고→"오픈마일", 아이콘→"아이콘", 로지→"로지", 은행/계좌→"은행"
 - 금액(amount): 입금은 양수(+), 출금/차감은 음수(-) 정수. 줄바꿈 숫자("-400,00" + "0")는 반드시 합쳐서 -400000.
 - balance: 잔액 정수(없으면 0).
 - senderName: 은행 입금일 때 입금자명/거래처명(예: "홍길동", "(주)○○모터스"). 마일리지 내역이면 "".
@@ -312,7 +330,7 @@ ${buildDispatchRules(todayKST)}
 반드시 아래 형식의 순수 JSON 객체만 반환해라(마크다운 코드블록 및 설명 금지):
 {
   "docType": "DISPATCH" | "LEDGER" | "EXPENSE",
-  "ledgerPlatform": "아이콘" | "로지" | "은행" | "기타어플",
+  "ledgerPlatform": "아이콘" | "로지" | "오픈마일" | "은행" | "기타어플",
   "dispatches": [
     {
       "platform": "로지" | "아이콘" | "오픈마일" | "카카오T" | "티맵" | "기타어플",
@@ -403,10 +421,11 @@ ${buildDispatchRules(todayKST)}
     } else if (mode === 'mileage_ledger') {
       prompt = `너는 한국 자동차 탁송/대리 앱의 '입출금 내역' 및 은행 입금 내역 스크린샷 전문 분석기다.
 오늘 날짜(KST)는 ${todayKST}이다.
+"오픈마일", "헤이딜러", "현대인증중고" 문구가 있으면 반드시 platform을 "오픈마일"로 반환해라.
 입금은 양수(+), 출금은 음수(-) 정수로 반환하고, 줄바꿈 숫자는 반드시 합쳐서 읽어라.
 반드시 순수 JSON 객체만 반환해라:
 {
-  "platform": "아이콘" | "로지" | "은행" | "기타어플",
+  "platform": "아이콘" | "로지" | "오픈마일" | "은행" | "기타어플",
   "entries": [
     {
       "date": "YYYY-MM-DD",
@@ -495,32 +514,51 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
       const docType = ['DISPATCH', 'LEDGER', 'EXPENSE'].includes(parsed?.docType)
         ? parsed.docType
         : 'DISPATCH';
-      const ledgerPlatform = String(parsed?.ledgerPlatform || '아이콘');
 
-      const dispatches = (Array.isArray(parsed?.dispatches) ? parsed.dispatches : [])
+      const rawDispatches = (Array.isArray(parsed?.dispatches) ? parsed.dispatches : [])
         .map((it: any) => normalizeDispatchItem(it, todayKST))
         .filter((it: any) => it.grossAmount > 0 || it.departure || it.destination);
 
-      const ledgerEntries = (Array.isArray(parsed?.ledgerEntries) ? parsed.ledgerEntries : []).map(
-        (e: any) => {
-          const date = normalizeDate(e?.date, todayKST);
-          const amount = normalizeSignedAmount(e?.amount);
-          const balance = Number(String(e?.balance ?? 0).replace(/[^0-9]/g, '')) || 0;
-          const description = String(e?.description || '').trim();
-          const senderName = String(e?.senderName || '').trim();
-          const classified = classifyMileageEntry(description, amount, ledgerPlatform);
-          return {
-            platform: ledgerPlatform,
-            date,
-            amount,
-            balance,
-            description,
-            senderName,
-            kind: classified.kind,
-            expenseCategory: classified.expenseCategory || '',
-          };
-        }
+      const isOpenmileDispatchSheet = rawDispatches.some(
+        (it: any) =>
+          it.platform === '오픈마일' || isOpenmileText(it.departure, it.destination, it.memo)
       );
+
+      const dispatches = isOpenmileDispatchSheet
+        ? rawDispatches.map((it: any) => ({ ...it, platform: '오픈마일' }))
+        : rawDispatches;
+
+      const rawLedgerList = Array.isArray(parsed?.ledgerEntries) ? parsed.ledgerEntries : [];
+      const hasOpenmileLedger = rawLedgerList.some((e: any) =>
+        isOpenmileText(e?.description, e?.senderName)
+      );
+
+      let ledgerPlatform = String(parsed?.ledgerPlatform || '아이콘');
+      if (
+        ledgerPlatform !== '은행' &&
+        (isOpenmileText(ledgerPlatform) || hasOpenmileLedger || isOpenmileDispatchSheet)
+      ) {
+        ledgerPlatform = '오픈마일';
+      }
+
+      const ledgerEntries = rawLedgerList.map((e: any) => {
+        const date = normalizeDate(e?.date, todayKST);
+        const amount = normalizeSignedAmount(e?.amount);
+        const balance = Number(String(e?.balance ?? 0).replace(/[^0-9]/g, '')) || 0;
+        const description = String(e?.description || '').trim();
+        const senderName = String(e?.senderName || '').trim();
+        const classified = classifyMileageEntry(description, amount, ledgerPlatform);
+        return {
+          platform: ledgerPlatform,
+          date,
+          amount,
+          balance,
+          description,
+          senderName,
+          kind: classified.kind,
+          expenseCategory: classified.expenseCategory || '',
+        };
+      });
 
       const expenses = (Array.isArray(parsed?.expenses) ? parsed.expenses : [])
         .map((it: any) => normalizeExpenseBatchItem(it, todayKST))
@@ -542,15 +580,26 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
         : parsed && (parsed.departure || parsed.destination || parsed.grossAmount)
         ? [parsed]
         : [];
-      return res.status(200).json({
-        ok: true,
-        data: { items: rawItems.map((it: any) => normalizeDispatchItem(it, todayKST)) },
-      });
+      const normalized = rawItems.map((it: any) => normalizeDispatchItem(it, todayKST));
+      const isOpenmileSheet = normalized.some(
+        (it: any) =>
+          it.platform === '오픈마일' || isOpenmileText(it.departure, it.destination, it.memo)
+      );
+      const items = isOpenmileSheet
+        ? normalized.map((it: any) => ({ ...it, platform: '오픈마일' }))
+        : normalized;
+      return res.status(200).json({ ok: true, data: { items } });
     }
 
     if (mode === 'mileage_ledger') {
-      const platform = String(parsed?.platform || '아이콘');
       const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      const hasOpenmileRow = rawEntries.some((e: any) =>
+        isOpenmileText(e?.description, e?.senderName)
+      );
+      let platform = String(parsed?.platform || '아이콘');
+      if (platform !== '은행' && (isOpenmileText(platform) || hasOpenmileRow)) {
+        platform = '오픈마일';
+      }
       const entries = rawEntries.map((e: any) => {
         const date = normalizeDate(e?.date, todayKST);
         const amount = normalizeSignedAmount(e?.amount);
