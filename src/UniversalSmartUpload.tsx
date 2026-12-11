@@ -248,7 +248,90 @@ const getSkipReason = (desc: string, amount: number): string => {
   if (s === '출금' || s.includes('계좌출금')) return '본인 계좌 이체(경비 아님)';
   return '자동 제외 대상';
 };
+const loadXlsxLibrary = (): Promise<any> => {
+  return new Promise((resolve, reject) => {
+    const win = window as any;
+    if (win.XLSX) {
+      resolve(win.XLSX);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.async = true;
+    script.onload = () => {
+      if (win.XLSX) resolve(win.XLSX);
+      else reject(new Error('엑셀 라이브러리 로드 실패'));
+    };
+    script.onerror = () => reject(new Error('엑셀 라이브러리 다운로드 실패 (네트워크 확인)'));
+    document.head.appendChild(script);
+  });
+};
 
+const prepareExcelSlices = async (
+  file: File
+): Promise<Array<{ base64: string; mimeType: string }>> => {
+  const XLSX = await loadXlsxLibrary();
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) throw new Error('엑셀 시트가 비어 있습니다.');
+
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
+  const rows = rawRows.filter((r) => Array.isArray(r) && r.some((cell) => String(cell || '').trim() !== ''));
+  if (rows.length === 0) throw new Error('엑셀에 데이터가 없습니다.');
+
+  const headerRow = rows[0];
+  const dataRows = rows.slice(1);
+  const rowsPerSlice = 25;
+  const slices: Array<{ base64: string; mimeType: string }> = [];
+
+  const renderPage = (pageRows: any[][]) => {
+    const width = 1280;
+    const rowHeight = 36;
+    const padding = 24;
+    const height = padding * 2 + pageRows.length * rowHeight;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('엑셀 캔버스 초기화 실패');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.font = 'bold 14px sans-serif';
+    pageRows.forEach((row, rIdx) => {
+      const y = padding + rIdx * rowHeight;
+      if (rIdx === 0) {
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillRect(padding, y, width - padding * 2, rowHeight);
+        ctx.font = 'bold 14px sans-serif';
+      } else {
+        ctx.font = '13px sans-serif';
+      }
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.strokeRect(padding, y, width - padding * 2, rowHeight);
+
+      const lineText = row.map((c: any) => String(c ?? '').trim()).filter(Boolean).join('  |  ');
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(lineText.slice(0, 140), padding + 10, y + 23);
+    });
+
+    return { base64: canvas.toDataURL('image/jpeg', 0.9), mimeType: 'image/jpeg' };
+  };
+
+  if (dataRows.length === 0) {
+    slices.push(renderPage([headerRow]));
+  } else {
+    for (let i = 0; i < dataRows.length; i += rowsPerSlice) {
+      const chunk = [headerRow, ...dataRows.slice(i, i + rowsPerSlice)];
+      slices.push(renderPage(chunk));
+    }
+  }
+  return slices;
+};
 const prepareUniversalSlices = (
   file: File,
   maxWidth = 1280,
@@ -895,7 +978,10 @@ export default function UniversalSmartUpload({
         const file = files[fIdx];
         let slices: Array<{ base64: string; mimeType: string }> = [];
         try {
-          slices = await prepareUniversalSlices(file);
+          const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
+          slices = isExcel
+            ? await prepareExcelSlices(file)
+            : await prepareUniversalSlices(file);
         } catch (err: any) {
           errors.push(`${file.name}: ${err?.message || '이미지 준비 실패'}`);
           continue;
@@ -1581,7 +1667,7 @@ export default function UniversalSmartUpload({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.xlsx,.xls,.csv"
         multiple
         onChange={handleFilesSelected}
         className="hidden"
@@ -1596,7 +1682,7 @@ export default function UniversalSmartUpload({
         <Sparkles className="w-4 h-4 text-[#38BDF8] shrink-0"/>
         {loading
           ? progressText || 'AI가 스샷·영수증 통합 분석 중...'
-          : '📸 만능 통합 업로드 (콜 내역 · 영수증/카드 · 마일리지/은행 입금 한 번에)'}
+          : '📸 만능 통합 업로드 (스샷 · 영수증 · 마일리지 · 엑셀/CSV 한 번에)'}
       </button>
 
       {modalOpen && (
