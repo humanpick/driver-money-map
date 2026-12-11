@@ -287,9 +287,22 @@ const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false
   // 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
   const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
   if (typeColIdx !== -1) {
-    const preDepositRows = dataRows.filter((r) =>
-      String(r[typeColIdx] || '').includes('선입금')
-    );
+    const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
+  const noteColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '비고');
+  if (typeColIdx !== -1) {
+    const preDepositRows = dataRows.filter((r) => {
+      const typeVal = String(r[typeColIdx] || '');
+      const noteVal = noteColIdx !== -1 ? String(r[noteColIdx] || '') : '';
+      if (!typeVal.includes('선입금')) return false;
+      if (
+        noteVal.includes('산재보험') ||
+        noteVal.includes('고용보험') ||
+        noteVal.includes('가상계좌입금')
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (preDepositRows.length > 0) {
       dataRows = preDepositRows;
     }
