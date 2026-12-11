@@ -6470,8 +6470,6 @@ return (
 
 </div>
 
-</div>
-
 <div className="glass-card p-5 rounded-xl border-t-2 border-t-[#38BDF8] mt-4">
   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
     <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -6526,8 +6524,8 @@ return (
       ))}
     </div>
   )}
+ </div>
 </div>
-
 )}
 
 </div>
