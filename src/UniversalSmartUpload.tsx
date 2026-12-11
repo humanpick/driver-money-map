@@ -277,12 +277,23 @@ const prepareExcelSlices = async (
   if (!firstSheetName) throw new Error('엑셀 시트가 비어 있습니다.');
 
   const sheet = workbook.Sheets[firstSheetName];
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
+const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
   const rows = rawRows.filter((r) => Array.isArray(r) && r.some((cell) => String(cell || '').trim() !== ''));
   if (rows.length === 0) throw new Error('엑셀에 데이터가 없습니다.');
 
   const headerRow = rows[0];
-  const dataRows = rows.slice(1);
+  let dataRows = rows.slice(1);
+
+  // 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
+  const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
+  if (typeColIdx !== -1) {
+    const preDepositRows = dataRows.filter((r) =>
+      String(r[typeColIdx] || '').includes('선입금')
+    );
+    if (preDepositRows.length > 0) {
+      dataRows = preDepositRows;
+    }
+  }
   const rowsPerSlice = 25;
   const slices: Array<{ base64: string; mimeType: string }> = [];
 
