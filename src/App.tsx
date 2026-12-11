@@ -3088,7 +3088,40 @@ return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5);
 
 const getTopEarners = () => { if (adminMemberList.length === 0) return []; return [...adminMemberList].sort((a, b) => (b.monthlyGross || 0) - (a.monthlyGross || 0)).slice(0, 5); };
 
+const getDriverPlatformRankings = () => {
+  if (adminMemberList.length === 0 || adminAllRecords.length === 0) return [];
+  return adminMemberList
+    .map((m) => {
+      const userRecs = adminAllRecords.filter((r) => r.userId === m.id);
+      if (userRecs.length === 0) return null;
 
+      const counts: Record<string, { count: number; gross: number }> = {};
+      userRecs.forEach((r) => {
+        const pName = r.platform || '미지정';
+        if (!counts[pName]) counts[pName] = { count: 0, gross: 0 };
+        counts[pName].count += 1;
+        counts[pName].gross += r.grossAmount || 0;
+      });
+
+      const rankedPlatforms = Object.entries(counts)
+        .map(([platform, stat]) => ({
+          platform,
+          count: stat.count,
+          gross: stat.gross,
+          ratio: Math.round((stat.count / userRecs.length) * 100),
+        }))
+        .sort((a, b) => b.count - a.count || b.gross - a.gross);
+
+      return {
+        member: m,
+        totalCount: userRecs.length,
+        topPlatform: rankedPlatforms[0],
+        rankedPlatforms,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => b.totalCount - a.totalCount);
+};
 
 const calYear = currentCalDate.getFullYear(); const calMonth = currentCalDate.getMonth();
 
@@ -6437,6 +6470,62 @@ return (
 
 </div>
 
+</div>
+
+<div className="glass-card p-5 rounded-xl border-t-2 border-t-[#38BDF8] mt-4">
+  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+      <BarChart3 className="w-4 h-4 text-[#38BDF8]" />
+      기사별 최다 오더 등록 앱 순위 (누적 기준)
+    </h3>
+    <span className="text-[11px] text-slate-400">
+      총 {getDriverPlatformRankings().length}명 활동 중 · 클릭 시 상세 리포트
+    </span>
+  </div>
+
+  {getDriverPlatformRankings().length === 0 ? (
+    <div className="text-center py-8 text-slate-500 text-xs">집계된 운행 데이터가 없습니다.</div>
+  ) : (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[480px] overflow-y-auto pr-1 scrollbar-hide">
+      {getDriverPlatformRankings().map((item, idx) => (
+        <div
+          key={item.member.id}
+          onClick={() => openAdminUserDetail(item.member)}
+          className="bg-[#0B1120] border border-white/10 hover:border-[#38BDF8]/50 rounded-xl p-3.5 cursor-pointer transition-all space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-extrabold text-slate-500 w-6 shrink-0">{idx + 1}위</span>
+              <span className="text-xs font-extrabold text-white truncate">
+                {item.member.name || '미상'} 기사님
+              </span>
+              <span className="px-2 py-0.5 rounded bg-[#38BDF8]/20 text-[#38BDF8] text-[10px] font-extrabold shrink-0">
+                주력: {item.topPlatform.platform} ({item.topPlatform.ratio}%)
+              </span>
+            </div>
+            <span className="text-[11px] font-mono font-bold text-slate-300 shrink-0">
+              총 {item.totalCount}건
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {item.rankedPlatforms.map((rp, rIdx) => (
+              <span
+                key={rp.platform}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                  rIdx === 0
+                    ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50 text-[#C4B5FD]'
+                    : 'bg-white/5 border-white/10 text-slate-300'
+                }`}
+              >
+                {rIdx + 1}. {rp.platform} {rp.count}건
+              </span>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  )}
 </div>
 
 )}
