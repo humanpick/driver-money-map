@@ -3558,20 +3558,6 @@ return (
 
 )}
 
-
-
-{totalUnpaidAmount > 0 && activeTab !== 'admin' && (
-
-<section className="bg-[#EC4899]/10 border border-[#EC4899]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_0_15px_rgba(236,72,153,0.1)] fade-in-text">
-
-<div className="flex items-center gap-3">
-
-<AlertTriangle className="w-5 h-5 text-[#EC4899] shrink-0" />
-
-<div>
-
-<span className="text-xs font-bold text-[#EC4899]">미입금 내역
-
 {activeTab !== 'admin' && (() => {
           const activeYm = String(calendarDaysArray.find(Boolean) || getTodayKST()).slice(0, 7);
           const [yr, mo] = activeYm.split('-');
