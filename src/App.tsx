@@ -760,6 +760,8 @@ const [lastDeletedRecords, setLastDeletedRecords] = useState<DrivingRecord[]>([]
 
 const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 
+const [claimFilter, setClaimFilter] = useState<'all' | 'urgent' | 'fuel_only'>('all');
+
 const [offDays, setOffDays] = useState<Record<string, string>>({});
 
 const [offDayModalDate, setOffDayModalDate] = useState<string | null>(null);
@@ -4443,168 +4445,279 @@ return (
 )}
 
 
+{activeTab === 'claims' && (() => {
+  const todayMs = new Date(`${getTodayKST()}T00:00:00`).getTime();
+  const enrichedClaims = unpaidRecords
+    .map((r) => {
+      const recMs = new Date(`${r.date}T00:00:00`).getTime();
+      const dDays = Number.isFinite(recMs) ? Math.max(0, Math.round((todayMs - recMs) / 86400000)) : 0;
+      const expAmt = (r.fuelAmount || 0) + (r.extraExpenseAmount || 0);
+      const isFuelOnlyUnpaid = r.isGrossPaid && !r.isExpensePaid && expAmt > 0;
+      const trafficLevel: 'green' | 'yellow' | 'red' =
+        dDays >= 5 ? 'red' : dDays >= 2 ? 'yellow' : 'green';
+      return { record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel };
+    })
+    .sort((a, b) => b.dDays - a.dDays);
 
-{activeTab === 'claims' && (
+  const urgentCount = enrichedClaims.filter((c) => c.trafficLevel === 'red').length;
+  const fuelOnlyCount = enrichedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
 
-<div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg fade-in-text">
+  const filteredClaims = enrichedClaims.filter((c) => {
+    if (claimFilter === 'urgent') return c.trafficLevel === 'red';
+    if (claimFilter === 'fuel_only') return c.isFuelOnlyUnpaid;
+    return true;
+  });
 
-<div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
+  return (
+    <div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg fade-in-text">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
+        <div>
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-[#8B5CF6]" />
+            미입금 청구 대상 ({unpaidRecords.length}건)
+          </h3>
+          <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
+            오래된 미수금(D+일) 순으로 정렬되며, 주유비만 미입금된 건을 따로 경보합니다.
+          </p>
+        </div>
+        <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
+          총 미수금 {totalUnpaidAmount.toLocaleString()}원
+        </span>
+      </div>
 
-<div><h3 className="text-sm font-bold text-white flex items-center gap-2"><MessageSquare className="w-4 h-4 text-[#8B5CF6]" />미입금 청구 대상 ({unpaidRecords.length}건)</h3><p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">미입금된 항목(운임 또는 주유비)만 골라서 정산 요청 문자를 생성합니다.</p></div>
+      {/* D+경과일 신호등 & 주유비만 미입금 필터 바 */}
+      {unpaidRecords.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => setClaimFilter('all')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              claimFilter === 'all'
+                ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
+            }`}
+          >
+            전체 미수 ({enrichedClaims.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setClaimFilter(claimFilter === 'urgent' ? 'all' : 'urgent')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              claimFilter === 'urgent'
+                ? 'bg-[#EC4899] text-white border-[#EC4899] shadow-[0_0_12px_rgba(236,72,153,0.5)]'
+                : 'bg-[#0B1120] text-[#EC4899] border-[#EC4899]/30 hover:border-[#EC4899]'
+            }`}
+          >
+            🔴 D+5 이상 경보 ({urgentCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setClaimFilter(claimFilter === 'fuel_only' ? 'all' : 'fuel_only')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              claimFilter === 'fuel_only'
+                ? 'bg-amber-500 text-[#0B1120] border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.5)]'
+                : 'bg-[#0B1120] text-amber-300 border-amber-400/30 hover:border-amber-400'
+            }`}
+          >
+            ⛽ 주유·대납만 미입금 ({fuelOnlyCount})
+          </button>
+        </div>
+      )}
 
-<span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">총 미수금 {totalUnpaidAmount.toLocaleString()}원</span>
+      {session?.user?.id && (
+        <div className="mb-4">
+          <MileageSettlementUpload
+            supabase={supabase}
+            userId={session.user.id}
+            existingRecords={records}
+            onRecordsSettled={(updates) => {
+              const map = new globalThis.Map(updates.map((u) => [u.id, u]));
+              setRecords((prev) =>
+                prev.map((r) => {
+                  const u = map.get(r.id);
+                  return u
+                    ? {
+                        ...r,
+                        isGrossPaid: u.isGrossPaid,
+                        isExpensePaid: u.isExpensePaid,
+                        paidAt: u.paidAt,
+                      }
+                    : r;
+                })
+              );
+            }}
+            onSaveExpenses={async (items) => {
+              const baseTs = Date.now();
+              const payloads = items.map((item, idx) => ({
+                id: `exp_mileage_${baseTs}_${idx}`,
+                user_id: session.user.id,
+                date: item.date,
+                category: item.category,
+                amount: item.amount,
+                memo: item.memo,
+                platform: item.platform === '은행' ? '공통' : (item.platform || '공통'),
+              }));
+              let { error } = await supabase.from('expenses').insert(payloads);
+              if (error && error.message.includes('platform')) {
+                const fb = payloads.map(({ platform, ...rest }) => rest);
+                const retry = await supabase.from('expenses').insert(fb);
+                error = retry.error;
+              }
+              if (error) {
+                return { ok: false, error: error.message };
+              }
+              const added: ExpenseRecord[] = payloads.map((p) => ({
+                id: p.id,
+                date: p.date,
+                category: p.category,
+                amount: p.amount,
+                memo: p.memo,
+                platform: p.platform,
+              }));
+              setExpenses((prev) => [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date)));
+              return { ok: true };
+            }}
+          />
+        </div>
+      )}
 
-</div>
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {filteredClaims.length === 0 ? (
+          <div className="col-span-full text-center py-10 text-slate-500 text-xs">
+            {unpaidRecords.length === 0
+              ? '현재 미입금 내역이 없습니다.'
+              : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
+          </div>
+        ) : (
+          filteredClaims.slice(0, visibleClaimCount).map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
+            const cardBorderClass =
+              trafficLevel === 'red'
+                ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
+                : trafficLevel === 'yellow'
+                ? 'border-amber-400/50'
+                : 'border-white/10 hover:border-[#8B5CF6]/50';
 
-{session?.user?.id && (
-              <div className="mb-4">
-                <MileageSettlementUpload
-                  supabase={supabase}
-                  userId={session.user.id}
-                  existingRecords={records}
-                  onRecordsSettled={(updates) => {
-                    const map = new globalThis.Map(updates.map((u) => [u.id, u]));
-                    setRecords((prev) =>
-                      prev.map((r) => {
-                        const u = map.get(r.id);
-                        return u
-                          ? {
-                              ...r,
-                              isGrossPaid: u.isGrossPaid,
-                              isExpensePaid: u.isExpensePaid,
-                              paidAt: u.paidAt,
-                            }
-                          : r;
-                      })
-                    );
-                  }}
-                  onSaveExpenses={async (items) => {
-                    const baseTs = Date.now();
-                    const payloads = items.map((item, idx) => ({
-                      id: `exp_mileage_${baseTs}_${idx}`,
-                      user_id: session.user.id,
-                      date: item.date,
-                      category: item.category,
-                      amount: item.amount,
-                      memo: item.memo,
-                      platform: item.platform === '은행' ? '공통' : (item.platform || '공통'),
-                    }));
-                    let { error } = await supabase.from('expenses').insert(payloads);
-                    if (error && error.message.includes('platform')) {
-                      const fb = payloads.map(({ platform, ...rest }) => rest);
-                      const retry = await supabase.from('expenses').insert(fb);
-                      error = retry.error;
-                    }
-                    if (error) {
-                      return { ok: false, error: error.message };
-                    }
-                    const added: ExpenseRecord[] = payloads.map((p) => ({
-                      id: p.id,
-                      date: p.date,
-                      category: p.category,
-                      amount: p.amount,
-                      memo: p.memo,
-                      platform: p.platform,
-                    }));
-                    setExpenses((prev) => [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date)));
-                    return { ok: true };
-                  }}
-                />
+            const trafficBadge =
+              trafficLevel === 'red'
+                ? { cls: 'bg-[#EC4899] text-white', label: `🔴 D+${dDays} 경보` }
+                : trafficLevel === 'yellow'
+                ? { cls: 'bg-amber-500/20 text-amber-300 border border-amber-400/40', label: `🟡 D+${dDays} 지연` }
+                : { cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', label: `🟢 D+${dDays}` };
+
+            return (
+              <div
+                key={r.id}
+                className={`bg-[#0B1120] border rounded-xl p-5 flex flex-col justify-between transition-all ${cardBorderClass}`}
+              >
+                <div>
+                  <div className="flex justify-between items-start gap-2 mb-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
+                        {trafficBadge.label}
+                      </span>
+                      <span className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold rounded">
+                        {r.platform || '미지정'}
+                      </span>
+                      {r.claimSentAt && (
+                        <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded">
+                          문자발송됨
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 font-mono shrink-0">{r.date}</span>
+                  </div>
+
+                  {isFuelOnlyUnpaid && (
+                    <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5">
+                      <Fuel className="w-3.5 h-3.5 shrink-0" />
+                      ⚠️ 대납(주유/경비) {expAmt.toLocaleString()}원만 미입금
+                    </div>
+                  )}
+
+                  <div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5">
+                    <span>{r.departure}</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" />
+                    <span>{r.destination}</span>
+                  </div>
+
+                  <div className="text-xs text-slate-400 mt-3 space-y-1">
+                    <div className="flex justify-between">
+                      <span>탁송운임</span>
+                      <span className={r.isGrossPaid ? 'text-emerald-400 line-through' : 'text-white'}>
+                        {r.grossAmount.toLocaleString()}원
+                      </span>
+                    </div>
+                    {expAmt > 0 && (
+                      <div className="flex justify-between">
+                        <span>대납 경비</span>
+                        <span className={r.isExpensePaid ? 'text-emerald-400 line-through' : 'text-amber-300 font-bold'}>
+                          {expAmt.toLocaleString()}원
+                        </span>
+                      </div>
+                    )}
+                    {r.memo && <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">📝 {r.memo}</div>}
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      onClick={() => toggleGrossPaid(r.id)}
+                      className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                        r.isGrossPaid
+                          ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
+                          : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
+                    </button>
+                    {expAmt > 0 && (
+                      <button
+                        onClick={() => toggleExpensePaid(r.id)}
+                        className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                          r.isExpensePaid
+                            ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
+                            : 'border-[#EC4899]/50 text-[#EC4899] hover:bg-[#EC4899]/10'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> 대납 {r.isExpensePaid ? '입금취소' : '입금확인'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex justify-between items-center mt-1">
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => handleOpenEditModal(r)}
+                        className="p-2.5 bg-white/5 hover:bg-white/10 text-slate-300 rounded-lg transition-colors cursor-pointer"
+                        title="수정"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteSingleRecord(r.id)}
+                        className="p-2.5 bg-white/5 hover:bg-[#EC4899]/20 text-slate-300 hover:text-[#EC4899] rounded-lg transition-colors cursor-pointer"
+                        title="삭제"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <button
+                      onClick={() => openClaimMessageModal(r)}
+                      className="px-4 py-2 hp-primary-btn text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-1.5"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />문자 생성
+                    </button>
+                  </div>
+                </div>
               </div>
-            )}
-
-<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-
-{unpaidRecords.length === 0 ? <div className="col-span-full text-center py-10 text-slate-500 text-xs">현재 미입금 내역이 없습니다.</div> : unpaidRecords.slice(0, visibleClaimCount).map((r) => (
-
-<div key={r.id} className="bg-[#0B1120] border border-white/10 rounded-xl p-5 flex flex-col justify-between hover:border-[#8B5CF6]/50 transition-all">
-
-<div>
-
-<div className="flex justify-between items-start mb-2">
-
-<div className="flex items-center gap-1.5">
-
-<span className="px-2 py-0.5 bg-[#EC4899]/20 text-[#EC4899] text-[10px] font-bold rounded">청구 대기</span>
-
-<span className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold rounded">{r.platform || '미지정'}</span>
-
-{r.claimSentAt && <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded">문자발송됨</span>}
-
-</div>
-
-<span className="text-[10px] text-slate-400 font-mono">{r.date}</span>
-
-</div>
-
-<div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5"><span>{r.departure}</span><ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" /><span>{r.destination}</span></div>
-
-<div className="text-xs text-slate-400 mt-3 space-y-1">
-
-<div className="flex justify-between"><span>탁송운임</span><span className={r.isGrossPaid ? "text-emerald-400 line-through" : "text-white"}>{r.grossAmount.toLocaleString()}원</span></div>
-
-{(r.fuelAmount > 0 || r.extraExpenseAmount > 0) && (
-
-<div className="flex justify-between"><span>대납 경비</span><span className={r.isExpensePaid ? "text-emerald-400 line-through" : "text-white"}>{(r.fuelAmount + r.extraExpenseAmount).toLocaleString()}원</span></div>
-
-)}
-
-{r.memo && <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">📝 {r.memo}</div>}
-
-</div>
-
-</div>
-
-
-<div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-2.5">
-
-<div className="flex flex-col sm:flex-row gap-2">
-
-<button onClick={() => toggleGrossPaid(r.id)} className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${r.isGrossPaid ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400' : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'}`}>
-
-<CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
-
-</button>
-
-{(r.fuelAmount > 0 || r.extraExpenseAmount > 0) && (
-
-<button onClick={() => toggleExpensePaid(r.id)} className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${r.isExpensePaid ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400' : 'border-[#EC4899]/50 text-[#EC4899] hover:bg-[#EC4899]/10'}`}>
-
-<CheckCircle2 className="w-3.5 h-3.5" /> 대납 {r.isExpensePaid ? '입금취소' : '입금확인'}
-
-</button>
-
-)}
-
-</div>
-
-
-<div className="flex justify-between items-center mt-1">
-
-<div className="flex gap-1.5">
-
-<button onClick={() => handleOpenEditModal(r)} className="p-2.5 bg-white/5 hover:bg-white/10 text-slate-300 rounded-lg transition-colors cursor-pointer" title="수정"><Edit2 className="w-4 h-4" /></button>
-
-<button onClick={() => handleDeleteSingleRecord(r.id)} className="p-2.5 bg-white/5 hover:bg-[#EC4899]/20 text-slate-300 hover:text-[#EC4899] rounded-lg transition-colors cursor-pointer" title="삭제"><Trash2 className="w-4 h-4" /></button>
-
-</div>
-
-<button onClick={() => openClaimMessageModal(r)} className="px-4 py-2 hp-primary-btn text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" />문자 생성</button>
-
-</div>
-
-</div>
-
-</div>
-
-))}
-
-</div>
-
-</div>
-
-)}
-
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+})()}
 
 
 {activeTab === 'expense' && (
