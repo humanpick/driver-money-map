@@ -284,10 +284,8 @@ const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false
   const headerRow = rows[0];
   let dataRows = rows.slice(1);
 
-  // 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
+// 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
   const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
-  if (typeColIdx !== -1) {
-    const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
   const noteColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '비고');
   if (typeColIdx !== -1) {
     const preDepositRows = dataRows.filter((r) => {
