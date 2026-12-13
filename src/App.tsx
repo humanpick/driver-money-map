@@ -2954,9 +2954,8 @@ const platformRecoveredRecords = adminAllRecords.filter((r) => calcRecoveredForR
 const platformTotalRecoveredAmount = platformRecoveredRecords.reduce((sum, r) => sum + calcRecoveredForRecord(r), 0);
 
 
-
 const monthlyRecords = records.filter(
-  (r) => String(r.date || '').startsWith(activeYm) && (Number(r.grossAmount) || 0) > 0
+  (r) => (r.date || '').startsWith(prevMonthPrefix) && (Number(r.grossAmount) || 0) > 0
 );
 const prevMonthlyRecords = records.filter((r) => (r.date || '').startsWith(prevMonthPrefix));
 
