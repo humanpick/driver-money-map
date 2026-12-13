@@ -4,7 +4,8 @@ declare const process: {
 
 const VALID_PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '티맵', '기타어플'];
 
-const OPENMILE_PATTERN = /헤이딜러|현대\s*인증\s*중고|오픈마일|openmile/i;
+const OPENMILE_PATTERN =
+  /헤이딜러|현대\s*인증\s*중고|오픈마일|openmile|(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금/i;
 
 const CANCELLED_EXPENSE_PATTERN =
   /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
@@ -215,6 +216,7 @@ function classifyMileageEntry(
       desc.includes('후불입금') ||
       desc.includes('완)후불') ||
       desc.includes('운임입금') ||
+      desc.includes('운행완료') ||
       desc.includes('타사입금') ||
       desc.includes('정산')
     ) {
@@ -223,7 +225,13 @@ function classifyMileageEntry(
     return { kind: 'DEPOSIT_OTHER' };
   }
 
-  if (desc.includes('운행수수료') || desc === '출금' || desc.includes('계좌출금')) {
+  if (
+    desc.includes('운행수수료') ||
+    desc.includes('기사배정') ||
+    desc === '출금' ||
+    desc.includes('계좌출금') ||
+    desc.includes('포인트출금')
+  ) {
     return { kind: 'SKIP' };
   }
   if (desc.includes('산재보험') || desc.includes('고용보험')) {
@@ -264,6 +272,17 @@ function buildDispatchRules(todayKST: string): string {
   - 주의: 콜 내역이나 메모에 '완후'(완료 후불)라는 단어가 포함되어 있더라도 실제 입금 여부는 마일리지/계좌 내역으로 별도 확인해야 하므로 절대 isCashPaid를 true로 설정하지 말고 반드시 false로 반환할 것.
 `.trim();
 }
+
+const OPENMILE_LEDGER_STYLE_RULE = `
+[오픈마일 포인트(마일리지) 화면 전용 판별 지문 — 화면에 '오픈마일' 글자가 없어도 반드시 적용]
+- 다음 시각적 UI나 문구 패턴 중 하나라도 보이면 무조건 ledgerPlatform을 "오픈마일"로 지정하라:
+  1) 다크(검정) 배경 상단에 파란색 원형 'O' 로고 + '/ 포인트' 헤더, 파란 '포인트 출금 ->' 버튼, '날짜 별' / '오더 별' 토글 탭, 하단 '홈 / 오더목록 / 운행내역 / 내 계정' 탭바가 있는 화면
+  2) 내역 문구가 '운행완료 - 차량번호(예: 150러6907)', '기사배정 - 차량번호', '산재보험차감 - 차량번호', '고용보험차감 - 차량번호', '원천징수 차감 - 차량번호', '포인트출금' 형식인 경우
+- 오픈마일 포인트 내역 추출 규칙:
+  * 날짜 헤더(예: '2026-08-30', '2026-08-27', '2026-08-26') 아래의 모든 행에 해당 날짜를 적용할 것.
+  * 오른쪽 굵은 숫자(예: +110,000, -22,000, -555, -2,904, -500,000)가 amount이고, 그 아래 회색 숫자(예: 669,082)가 balance이다.
+  * description에는 왼쪽 내역 텍스트(예: "운행완료 - 150러6907", "기사배정 - 150러6907", "산재보험차감 - 150러6907", "포인트출금")를 그대로 넣어라.
+`.trim();
 
 async function callGeminiEndpoint(url: string, apiKey: string, payload: any) {
   const res = await fetch(url, {
@@ -333,14 +352,13 @@ export default async function handler(req: any, res: any) {
 - 콜 상세, 배차 수락 팝업, 로지 과거오더 표, 아이콘 운행내역 표, 오픈마일(헤이딜러·현대인증중고 포함)/카카오T/티맵 운행 내역
 ${buildDispatchRules(todayKST)}
 
-[유형 B: 마일리지 입출금 내역 또는 은행 계좌 입출금 내역 (docType: "LEDGER")]
-- 오픈마일 정산/입출금 내역("오픈마일", "헤이딜러", "현대인증중고" 포함 시 반드시 "오픈마일")
-- 아이콘 노란색 "정산/입출금 내역", 로지 연두색 "입출금내역", 또는 시중은행/카카오뱅크/토스뱅크/신한/국민/농협/기업 등의 계좌 입출금 내역 스샷
-- 플랫폼 판별: 오픈마일/헤이딜러/현대인증중고→"오픈마일", 아이콘→"아이콘", 로지→"로지", 은행/계좌→"은행"
+[유형 B: 마일리지/포인트 입출금 내역 또는 은행 계좌 입출금 내역 (docType: "LEDGER")]
+${OPENMILE_LEDGER_STYLE_RULE}
+- 그 외 플랫폼 판별: 아이콘 노란색 "정산/입출금 내역"→"아이콘", 로지 연두색 "입출금내역"→"로지", 시중은행/카카오뱅크/토스뱅크/신한/국민/농협/기업 등의 계좌 입출금 내역→"은행"
 - 금액(amount): 입금은 양수(+), 출금/차감은 음수(-) 정수. 줄바꿈 숫자("-400,00" + "0")는 반드시 합쳐서 -400000.
 - balance: 잔액 정수(없으면 0).
-- senderName: 은행 입금일 때 입금자명/거래처명(예: "홍길동", "(주)○○모터스"). 마일리지 내역이면 "".
-- description: 내역명(예: "완)후불입금", "산재보험", "원천징수", "라이센스결제", "운행수수료", 은행 적요 등).
+- senderName: 은행 입금일 때 입금자명/거래처명(예: "홍길동", "(주)○○모터스"). 마일리지/포인트 내역이면 "".
+- description: 내역명(예: "운행완료 - 150러6907", "기사배정 - 150러6907", "산재보험차감 - 150러6907", "완)후불입금", "산재보험", "원천징수", "라이센스결제", "운행수수료", 은행 적요 등).
 
 [유형 C: 경비 영수증 · 교통/숙박 예약 스샷 · 카드/교통카드 이용내역 (docType: "EXPENSE")]
 - 종이 영수증, 코레일톡(KTX/SRT), 티머니GO, 버스타고, 택시, 쏘카/그린카, 야놀자/여기어때, 통신요금, 카드사/간편결제 이용내역 목록
@@ -447,7 +465,8 @@ ${buildDispatchRules(todayKST)}
     } else if (mode === 'mileage_ledger') {
       prompt = `너는 한국 자동차 탁송/대리 앱의 '입출금 내역' 및 은행 입금 내역 스크린샷 전문 분석기다.
 오늘 날짜(KST)는 ${todayKST}이다.
-"오픈마일", "헤이딜러", "현대인증중고" 문구가 있으면 반드시 platform을 "오픈마일"로 반환해라.
+${OPENMILE_LEDGER_STYLE_RULE}
+"오픈마일", "헤이딜러", "현대인증중고" 문구가 있거나 위 오픈마일 포인트 화면 스타일이면 반드시 platform을 "오픈마일"로 반환해라.
 입금은 양수(+), 출금은 음수(-) 정수로 반환하고, 줄바꿈 숫자는 반드시 합쳐서 읽어라.
 반드시 순수 JSON 객체만 반환해라:
 {
@@ -574,9 +593,10 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
         const balance = Number(String(e?.balance ?? 0).replace(/[^0-9]/g, '')) || 0;
         const description = String(e?.description || '').trim();
         const senderName = String(e?.senderName || '').trim();
-        const classified = classifyMileageEntry(description, amount, ledgerPlatform);
+        const entryPlatform = isOpenmileText(description) ? '오픈마일' : ledgerPlatform;
+        const classified = classifyMileageEntry(description, amount, entryPlatform);
         return {
-          platform: ledgerPlatform,
+          platform: entryPlatform,
           date,
           amount,
           balance,
