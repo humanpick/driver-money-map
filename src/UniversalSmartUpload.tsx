@@ -1995,49 +1995,121 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 1-B: 주유·대납 영수증을 별도 독립 청구 행(운임 0원, 대납 N원)으로 분리 저장!
-      const separatePayloads: any[] = [];
-      selectedAdvanceSeparateExpenses.forEach((e, idx) => {
-        const amt = toNumber(e.amount);
-        const sepTempKey = `sep_exp_${e.tempId}`;
-        const realId = `rec_adv_${baseTs}_${idx}`;
-        tempIdToRealId.set(sepTempKey, realId);
+      // STEP 1-B: 같은 날짜(YYYY-MM-DD)의 주유·대납 영수증을 날짜별 1건으로 묶어서 저장!
+      const separateByDate = new Map<
+        string,
+        {
+          date: string;
+          fuelTotal: number;
+          extraTotal: number;
+          isCard: boolean;
+          platform: string;
+          departure: string;
+          destination: string;
+          routeLabel: string;
+          itemDetails: string[];
+          tempKeys: string[];
+        }
+      >();
 
+      selectedAdvanceSeparateExpenses.forEach((e) => {
+        const amt = toNumber(e.amount);
+        const dt = e.date || getTodayKST();
         const ref = e.linkedRecordId
           ? virtualRecords.find((r) => r.id === e.linkedRecordId)
           : undefined;
         const isCard = e.evidenceType.includes('카드');
-        const fuelAmt = e.advanceKind === 'FUEL' ? amt : 0;
-        const extraAmt = e.advanceKind === 'EXTRA' ? amt : 0;
+        const label = `${e.merchant.trim() || (e.advanceKind === 'FUEL' ? '주유' : '대납')}(${amt.toLocaleString()}원)`;
 
+        const prev = separateByDate.get(dt) || {
+          date: dt,
+          fuelTotal: 0,
+          extraTotal: 0,
+          isCard: false,
+          platform: ref?.platform || '로지',
+          departure: ref ? ref.departure : e.merchant.trim() || '주유·대납',
+          destination: ref ? ref.destination : '일괄 대납청구',
+          routeLabel: ref ? `${ref.departure}→${ref.destination}` : '',
+          itemDetails: [],
+          tempKeys: [],
+        };
+
+        if (e.advanceKind === 'FUEL') prev.fuelTotal += amt;
+        else prev.extraTotal += amt;
+        if (isCard) prev.isCard = true;
+        if (ref && !prev.routeLabel) {
+          prev.platform = ref.platform || prev.platform;
+          prev.departure = ref.departure;
+          prev.destination = ref.destination;
+          prev.routeLabel = `${ref.departure}→${ref.destination}`;
+        }
+        prev.itemDetails.push(label);
+        prev.tempKeys.push(`sep_exp_${e.tempId}`);
+        separateByDate.set(dt, prev);
+      });
+
+      quickAdvances
+        .filter((qa) => qa.separateRow)
+        .forEach((qa) => {
+          const ref = qa.recordId
+            ? virtualRecords.find((r) => r.id === qa.recordId)
+            : undefined;
+          const dt = ref?.date || getTodayKST();
+          const label = `${qa.kind === 'FUEL' ? '주유' : '대납'}(${qa.amount.toLocaleString()}원)`;
+
+          const prev = separateByDate.get(dt) || {
+            date: dt,
+            fuelTotal: 0,
+            extraTotal: 0,
+            isCard: true,
+            platform: ref?.platform || '로지',
+            departure: ref ? ref.departure : '주유·대납',
+            destination: ref ? ref.destination : '일괄 대납청구',
+            routeLabel: ref ? `${ref.departure}→${ref.destination}` : '',
+            itemDetails: [],
+            tempKeys: [],
+          };
+
+          if (qa.kind === 'FUEL') prev.fuelTotal += qa.amount;
+          else prev.extraTotal += qa.amount;
+          prev.itemDetails.push(label);
+          prev.tempKeys.push(`sep_qa_${qa.id}`);
+          separateByDate.set(dt, prev);
+        });
+
+      const separatePayloads: any[] = [];
+      let sepIdx = 0;
+      for (const [dt, grp] of separateByDate.entries()) {
+        const realId = `rec_adv_${baseTs}_${sepIdx++}`;
+        // 해당 날짜에 묶인 모든 임시 키를 하나의 실제 ID로 연결
+        grp.tempKeys.forEach((k) => tempIdToRealId.set(k, realId));
+
+        const sumAmt = grp.fuelTotal + grp.extraTotal;
+        const detailJoined = grp.itemDetails.join(' + ');
         separatePayloads.push({
           id: realId,
           user_id: userId,
-          date: e.date || getTodayKST(),
+          date: dt,
           start_time: '-',
           end_time: '-',
-          departure: ref ? ref.departure : e.merchant.trim() || '주유·대납',
-          destination: ref
-            ? ref.destination
-            : e.advanceKind === 'FUEL'
-            ? '대납 주유비'
-            : '대납 부대비',
+          departure: grp.departure,
+          destination: grp.destination,
           gross_amount: 0,
           fee_rate: 0,
-          fuel_amount: fuelAmt,
-          extra_expense_amount: extraAmt,
+          fuel_amount: grp.fuelTotal,
+          extra_expense_amount: grp.extraTotal,
           tip_amount: 0,
           is_gross_paid: true,
           is_expense_paid: false,
           net_amount: 0,
-          total_claim_amount: amt,
-          payment_method: isCard ? '카드' : '현금',
-          platform: ref?.platform || '로지',
-          memo: ref
-            ? `[대납주유·분리] ${ref.date} ${ref.departure}→${ref.destination} · ${e.merchant.trim()}`
-            : `[대납주유·분리] ${e.merchant.trim()}`,
+          total_claim_amount: sumAmt,
+          payment_method: grp.isCard ? '카드' : '현금',
+          platform: grp.platform,
+          memo: grp.routeLabel
+            ? `[대납주유·분리] ${dt} ${grp.routeLabel} · ${detailJoined}`
+            : `[대납주유·분리] ${detailJoined}`,
         });
-      });
+      }
 
       quickAdvances
         .filter((qa) => qa.separateRow)
