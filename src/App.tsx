@@ -3732,14 +3732,6 @@ className="w-full mb-2.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#38BDF8]/
 </button>
 
 
-
-{/* 운행 목록 일괄 업로드 버튼 */}
-
-{session?.user?.id && (
-
-
-
-
 {uncertainFields.length > 0 && (
 
 <div className="mb-3 p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-300 text-[11px] font-semibold">
