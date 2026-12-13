@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Sparkles,
   X,
@@ -171,7 +172,6 @@ interface UniversalSmartUploadProps {
 }
 
 const PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '티맵', '기타어플'];
-const EXPENSE_PLATFORMS = ['공통', ...PLATFORMS];
 const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세금계산서', '계좌이체', '현금'];
 
 const CANCELLED_EXPENSE_PATTERN =
@@ -212,6 +212,27 @@ const toNumber = (val: string | number): number => {
   return Number(String(val).replace(/[^0-9]/g, '')) || 0;
 };
 
+const parseExcelDate = (rawVal: any, fallback: string): string => {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    const kst = new Date(rawVal.getTime() + 9 * 60 * 60 * 1000);
+    return kst.toISOString().split('T')[0];
+  }
+  const s = String(rawVal || '').trim();
+  const full = s.match(/(\d{4})[./-]\s*(\d{1,2})[./-]\s*(\d{1,2})/);
+  if (full) {
+    return `${full[1]}-${String(Number(full[2])).padStart(2, '0')}-${String(Number(full[3])).padStart(2, '0')}`;
+  }
+  const shortYear = s.match(/^(\d{2})[./-](\d{1,2})[./-](\d{1,2})/);
+  if (shortYear) {
+    return `20${shortYear[1]}-${String(Number(shortYear[2])).padStart(2, '0')}-${String(Number(shortYear[3])).padStart(2, '0')}`;
+  }
+  const md = s.match(/(\d{1,2})[./월-]\s*(\d{1,2})/);
+  if (md) {
+    return `${fallback.slice(0, 4)}-${String(Number(md[1])).padStart(2, '0')}-${String(Number(md[2])).padStart(2, '0')}`;
+  }
+  return fallback;
+};
+
 const normPlace = (s: string) =>
   (s || '')
     .replace(/\s+/g, '')
@@ -249,6 +270,8 @@ const getSkipReason = (desc: string, amount: number): string => {
   const s = desc.replace(/\s+/g, '');
   if (s.includes('운행수수료')) return '운행 일지 20% 수수료에 이미 반영됨';
   if (s === '출금' || s.includes('계좌출금')) return '본인 계좌 이체(경비 아님)';
+  if (s.includes('가상계좌입금')) return '본인 가상계좌 충전 입금';
+  if (s.includes('산재보험') || s.includes('고용보험')) return '보험료 환급/정산 항목';
   return '자동 제외 대상';
 };
 
@@ -277,62 +300,193 @@ const findBestMatchRecordId = (
   return '';
 };
 
-const loadXlsxLibrary = (): Promise<any> => {
-  return new Promise((resolve, reject) => {
-    const win = window as any;
-    if (win.XLSX) {
-      resolve(win.XLSX);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = '[https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js](https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js)';
-    script.async = true;
-    script.onload = () => {
-      if (win.XLSX) resolve(win.XLSX);
-      else reject(new Error('엑셀 라이브러리 로드 실패'));
-    };
-    script.onerror = () => reject(new Error('엑셀 라이브러리 다운로드 실패 (네트워크 확인)'));
-    document.head.appendChild(script);
-  });
-};
-
-const prepareExcelSlices = async (
-  file: File
-): Promise<Array<{ base64: string; mimeType: string }>> => {
-  const XLSX = await loadXlsxLibrary();
+// 내장 XLSX 라이브러리로 엑셀 직접 파싱 (로지 통장식로그는 즉시 분류, 기타 엑셀은 캔버스 변환)
+const processExcelFileDirect = async (
+  file: File,
+  today: string,
+  fIdx: number
+): Promise<{
+  handledDirectly: boolean;
+  expenses: DraftExpense[];
+  deposits: DraftDeposit[];
+  skipped: SkippedRow[];
+  slices: Array<{ base64: string; mimeType: string }>;
+}> => {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) throw new Error('엑셀 시트가 비어 있습니다.');
 
   const sheet = workbook.Sheets[firstSheetName];
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
-  const rows = rawRows.filter((r) => Array.isArray(r) && r.some((cell) => String(cell || '').trim() !== ''));
+  const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+  const rows = rawRows.filter(
+    (r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== '')
+  );
   if (rows.length === 0) throw new Error('엑셀에 데이터가 없습니다.');
 
-  const headerRow = rows[0];
-  let dataRows = rows.slice(1);
-
-  const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
-  const noteColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '비고');
-  if (typeColIdx !== -1) {
-    const preDepositRows = dataRows.filter((r) => {
-      const typeVal = String(r[typeColIdx] || '');
-      const noteVal = noteColIdx !== -1 ? String(r[noteColIdx] || '') : '';
-      if (!typeVal.includes('선입금')) return false;
-      if (
-        noteVal.includes('산재보험') ||
-        noteVal.includes('고용보험') ||
-        noteVal.includes('가상계좌입금')
-      ) {
-        return false;
-      }
-      return true;
-    });
-    if (preDepositRows.length > 0) {
-      dataRows = preDepositRows;
+  // 상단 5행 이내에서 헤더 행 자동 탐색 ('일시' 또는 '타입' 또는 '금액' 포함 행)
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(5, rows.length); i++) {
+    const joined = rows[i].map((c) => String(c ?? '').trim()).join('|');
+    if (joined.includes('타입') || (joined.includes('일시') && joined.includes('금액'))) {
+      headerIdx = i;
+      break;
     }
   }
+
+  const headerRow = rows[headerIdx].map((h) => String(h ?? '').trim());
+  const dataRows = rows.slice(headerIdx + 1);
+
+  const dateColIdx = headerRow.findIndex((h) => h.includes('일시') || h.includes('날짜') || h.includes('거래일'));
+  const typeColIdx = headerRow.findIndex((h) => h === '타입' || h.includes('구분'));
+  const amtColIdx = headerRow.findIndex((h) => h === '금액' || h.includes('입출금액') || h.includes('거래금액'));
+  const noteColIdx = headerRow.findIndex((h) => h === '비고' || h.includes('적요') || h.includes('내용'));
+
+  // 로지 통장식로그 양식('타입' + '금액' 컬럼 존재)인 경우 AI API 호출 없이 0.1초 만에 직접 파싱!
+  if (typeColIdx !== -1 && amtColIdx !== -1) {
+    const directExpenses: DraftExpense[] = [];
+    const directDeposits: DraftDeposit[] = [];
+    const directSkipped: SkippedRow[] = [];
+    const defaultPlatform = file.name.includes('아이콘')
+      ? '아이콘'
+      : file.name.includes('오픈마일')
+      ? '오픈마일'
+      : '로지';
+
+    dataRows.forEach((row, rIdx) => {
+      const dateStr = parseExcelDate(dateColIdx !== -1 ? row[dateColIdx] : '', today);
+      const typeVal = String(row[typeColIdx] ?? '').trim();
+      const noteVal = noteColIdx !== -1 ? String(row[noteColIdx] ?? '').trim() : '';
+      const rawAmt = row[amtColIdx];
+      const numAmt =
+        typeof rawAmt === 'number'
+          ? Math.round(Math.abs(rawAmt))
+          : Math.round(Math.abs(Number(String(rawAmt ?? '').replace(/[^0-9.-]/g, '')) || 0));
+
+      if (!typeVal && numAmt === 0) return;
+
+      const isDeposit = typeVal.includes('선입금') || typeVal.includes('입금') || typeVal.startsWith('(+)');
+      const isWithdraw = typeVal.includes('선출금') || typeVal.includes('출금') || typeVal.startsWith('(-)');
+      const desc = noteVal || typeVal;
+
+      if (numAmt === 0) {
+        directSkipped.push({
+          tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
+          date: dateStr,
+          amount: 0,
+          description: desc,
+          reason: '0원 항목',
+        });
+        return;
+      }
+
+      if (isDeposit) {
+        // 가상계좌 본인충전, 산재·고용보험 정산/환급 등은 입금 매칭에서 자동 제외
+        if (
+          desc.includes('가상계좌입금') ||
+          desc.includes('산재보험') ||
+          desc.includes('고용보험')
+        ) {
+          directSkipped.push({
+            tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
+            date: dateStr,
+            amount: numAmt,
+            description: desc,
+            reason: getSkipReason(desc, numAmt),
+          });
+          return;
+        }
+
+        const isSettlement =
+          desc.includes('후불') ||
+          desc.includes('완)') ||
+          desc.includes('운임') ||
+          desc.includes('정산') ||
+          desc.includes('타사');
+
+        directDeposits.push({
+          tempId: `xl_dep_${Date.now()}_${fIdx}_${rIdx}`,
+          selected: false,
+          platform: defaultPlatform,
+          date: dateStr,
+          amount: numAmt,
+          description: desc,
+          senderName: '',
+          kind: isSettlement ? 'DEPOSIT_SETTLEMENT' : 'DEPOSIT_OTHER',
+          targets: [],
+          matchBadge: '매칭 계산 중',
+          matchType: 'UNMATCHED',
+          manualOverride: false,
+        });
+        return;
+      }
+
+      if (isWithdraw) {
+        const compact = desc.replace(/\s+/g, '');
+        if (compact.includes('운행수수료') || compact === '출금' || compact.includes('계좌출금')) {
+          directSkipped.push({
+            tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
+            date: dateStr,
+            amount: -numAmt,
+            description: desc,
+            reason: getSkipReason(desc, -numAmt),
+          });
+          return;
+        }
+
+        let category = '기타';
+        if (compact.includes('산재보험') || compact.includes('고용보험')) category = '보험료';
+        else if (compact.includes('라이센스') || compact.includes('프로그램')) category = '고정비';
+        else if (compact.includes('원천징수')) category = '세금/원천징수';
+        else if (
+          compact.includes('출금수수료') ||
+          compact.includes('출금SMS') ||
+          compact.includes('페널티') ||
+          compact.includes('패널티')
+        ) {
+          category = '수수료·교육비';
+        } else {
+          directSkipped.push({
+            tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
+            date: dateStr,
+            amount: -numAmt,
+            description: desc,
+            reason: '일반 출금·이체 항목',
+          });
+          return;
+        }
+
+        directExpenses.push({
+          tempId: `xl_ded_${Date.now()}_${fIdx}_${rIdx}`,
+          selected: true,
+          source: 'DEDUCTION',
+          isDuplicate: false,
+          date: dateStr,
+          category,
+          platform: defaultPlatform,
+          amount: formatComma(numAmt),
+          merchant: desc,
+          evidenceType: '계좌이체',
+          taxHint: category === '세금/원천징수' ? '기납부세액(경비제외·환급용)' : '',
+          costType: 'SELF',
+          advanceKind: 'EXTRA',
+          linkedRecordId: '',
+          count: 1,
+          uncertainFields: [],
+        });
+      }
+    });
+
+    return {
+      handledDirectly: true,
+      expenses: directExpenses,
+      deposits: directDeposits,
+      skipped: directSkipped,
+      slices: [],
+    };
+  }
+
+  // 일반 은행/카드사 엑셀·CSV는 캔버스 슬라이스로 변환해 AI 분석 전달
   const rowsPerSlice = 25;
   const slices: Array<{ base64: string; mimeType: string }> = [];
 
@@ -351,7 +505,6 @@ const prepareExcelSlices = async (
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, width, height);
 
-    ctx.font = 'bold 14px sans-serif';
     pageRows.forEach((row, rIdx) => {
       const y = padding + rIdx * rowHeight;
       if (rIdx === 0) {
@@ -364,9 +517,12 @@ const prepareExcelSlices = async (
       ctx.strokeStyle = '#CBD5E1';
       ctx.strokeRect(padding, y, width - padding * 2, rowHeight);
 
-      const lineText = row.map((c: any) => String(c ?? '').trim()).filter(Boolean).join('  |  ');
+      const lineText = row
+        .map((c: any) => (c instanceof Date ? parseExcelDate(c, today) : String(c ?? '').trim()))
+        .filter(Boolean)
+        .join('  |  ');
       ctx.fillStyle = '#0F172A';
-      ctx.fillText(lineText.slice(0, 140), padding + 10, y + 23);
+      ctx.fillText(lineText.slice(0, 150), padding + 10, y + 23);
     });
 
     return { base64: canvas.toDataURL('image/jpeg', 0.9), mimeType: 'image/jpeg' };
@@ -380,7 +536,14 @@ const prepareExcelSlices = async (
       slices.push(renderPage(chunk));
     }
   }
-  return slices;
+
+  return {
+    handledDirectly: false,
+    expenses: [],
+    deposits: [],
+    skipped: [],
+    slices,
+  };
 };
 
 const prepareUniversalSlices = (
@@ -748,7 +911,6 @@ export default function UniversalSmartUpload({
           }
         };
 
-        // Case A: 운임 + 대납 합산 입금
         if (grossAvail && expAvail) {
           const combined = r.grossAmount + expAmt;
           const combinedWithheld = withheldGross + expAmt;
@@ -801,7 +963,6 @@ export default function UniversalSmartUpload({
           }
         }
 
-        // Case B: 운임 단독 입금
         if (grossAvail) {
           if (dep.amount === r.grossAmount) {
             tryCandidate(
@@ -867,7 +1028,6 @@ export default function UniversalSmartUpload({
           }
         }
 
-        // Case C: 대납(주유/부대비) 단독 입금
         if (expAvail) {
           if (dep.amount === expAmt) {
             tryCandidate(
@@ -904,7 +1064,6 @@ export default function UniversalSmartUpload({
         }
       }
 
-      // 2) 단건 매칭 실패 시 1:N 묶음 입금(2~4건 합산) 자동 탐색
       if (bestTargets.length === 0) {
         const eligibleTickets = allTickets.filter((t) => {
           if (usedTicketKeys.has(t.ticketKey)) return false;
@@ -1092,14 +1251,25 @@ export default function UniversalSmartUpload({
     try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
+        const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
         let slices: Array<{ base64: string; mimeType: string }> = [];
+
         try {
-          const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
-          slices = isExcel
-            ? await prepareExcelSlices(file)
-            : await prepareUniversalSlices(file);
+          if (isExcel) {
+            setProgressText(`엑셀 파일 분석 중... (${file.name})`);
+            const excelRes = await processExcelFileDirect(file, today, fIdx);
+            if (excelRes.handledDirectly) {
+              collectedExpenses.push(...excelRes.expenses);
+              collectedDeposits.push(...excelRes.deposits);
+              collectedSkipped.push(...excelRes.skipped);
+              continue;
+            }
+            slices = excelRes.slices;
+          } else {
+            slices = await prepareUniversalSlices(file);
+          }
         } catch (err: any) {
-          errors.push(`${file.name}: ${err?.message || '이미지 준비 실패'}`);
+          errors.push(`${file.name}: ${err?.message || '파일 처리 실패'}`);
           continue;
         }
 
@@ -1221,7 +1391,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 2) 영수증·카드 경비 수집 (카드 승인취소·환불·마이너스 금액 2차 원천 차단)
+            // 2) 영수증·카드 경비 수집
             const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
             const recordCandidates = [
               ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
@@ -1406,7 +1576,7 @@ export default function UniversalSmartUpload({
       ) {
         alert(
           '통합 분석 실패:\n' +
-            (errors.length > 0 ? errors.join('\n') : '이미지에서 장부 내역을 찾지 못했습니다.')
+            (errors.length > 0 ? errors.join('\n') : '파일에서 장부 내역을 찾지 못했습니다.')
         );
         return;
       }
@@ -1420,14 +1590,14 @@ export default function UniversalSmartUpload({
       setSkipped(collectedSkipped);
 
       if (collectedDispatches.length > 0) setActiveTab('dispatches');
-      else if (collectedExpenses.length > 0) setActiveTab('expenses');
       else if (matchedDeposits.length > 0) setActiveTab('deposits');
+      else if (collectedExpenses.length > 0) setActiveTab('expenses');
       else setActiveTab('skipped');
 
       setModalOpen(true);
 
       if (errors.length > 0) {
-        alert(`일부 이미지에서 오류가 있었습니다:\n${errors.join('\n')}`);
+        alert(`일부 파일에서 오류가 있었습니다:\n${errors.join('\n')}`);
       }
     } finally {
       setLoading(false);
@@ -1559,7 +1729,6 @@ export default function UniversalSmartUpload({
     selectedAdvanceExpenses.length +
     selectedDeposits.length;
 
-  // --- 핵심: 1. 일지 → 2. 경비/대납 → 3. 입금 매칭 순차 일괄 저장 ---
   const handleSaveAllSequentially = async () => {
     if (saving) return;
     if (totalActions === 0) {
@@ -1858,7 +2027,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비 → 3. 입금 매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  올리신 스샷을 자동 분류했습니다. 확인 후 아래 버튼 한 번으로 순서대로 장부에 반영합니다.
+                  올리신 스샷·엑셀을 자동 분류했습니다. 확인 후 아래 버튼 한 번으로 순서대로 장부에 반영합니다.
                 </p>
               </div>
               <button
