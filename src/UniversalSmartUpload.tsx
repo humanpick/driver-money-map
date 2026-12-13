@@ -1085,7 +1085,7 @@ export default function UniversalSmartUpload({
               const gross = toNumber(raw.grossAmount);
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
               const memo = String(raw.memo || '').trim();
-              const isCashPaid = Boolean(raw.isCashPaid);
+              const isCashPaid = Boolean(raw.isCashPaid) && !/완후/.test(`${memo} ${dep} ${dst}`);
 
               const depKey = normPlace(dep);
               const dstKey = normPlace(dst);
