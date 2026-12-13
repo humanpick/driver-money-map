@@ -6,6 +6,9 @@ const VALID_PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '�
 
 const OPENMILE_PATTERN = /헤이딜러|현대\s*인증\s*중고|오픈마일|openmile/i;
 
+const CANCELLED_EXPENSE_PATTERN =
+  /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
+
 const VALID_EXPENSE_CATEGORIES = [
   '대중교통',
   '숙박비',
@@ -159,12 +162,22 @@ function normalizeDispatchItem(raw: any, todayKST: string) {
 function normalizeExpenseBatchItem(raw: any, todayKST: string) {
   const date = normalizeDate(raw?.date, todayKST);
   const category = VALID_EXPENSE_CATEGORIES.includes(raw?.category) ? raw.category : '기타';
-  const amount = Math.round(Math.abs(Number(String(raw?.amount ?? 0).replace(/[^0-9.-]/g, '')) || 0));
+  const rawAmtStr = String(raw?.amount ?? 0).trim();
+  const isNegative =
+    rawAmtStr.startsWith('-') || (typeof raw?.amount === 'number' && raw.amount < 0);
+  const amount = Math.round(Math.abs(Number(rawAmtStr.replace(/[^0-9.-]/g, '')) || 0));
   const merchant = String(raw?.merchant || raw?.memo || '').trim();
+  const statusText = String(raw?.status || raw?.taxHint || '').trim();
   const evidenceType = VALID_EVIDENCE_TYPES.includes(raw?.evidenceType)
     ? raw.evidenceType
     : '신용카드';
   const taxHint = String(raw?.taxHint || '').trim();
+
+  // 카드 승인취소·환불·마이너스 금액 차단
+  const isCancelled =
+    Boolean(raw?.isCancelled) ||
+    isNegative ||
+    CANCELLED_EXPENSE_PATTERN.test(`${merchant} ${statusText}`);
 
   const uncertainSet = new Set<string>(
     Array.isArray(raw?.uncertainFields) ? raw.uncertainFields.map(String) : []
@@ -179,11 +192,16 @@ function normalizeExpenseBatchItem(raw: any, todayKST: string) {
     merchant,
     evidenceType,
     taxHint,
+    isCancelled,
     uncertainFields: Array.from(uncertainSet),
   };
 }
 
-function classifyMileageEntry(rawDesc: string, amount: number, platform = '아이콘'): {
+function classifyMileageEntry(
+  rawDesc: string,
+  amount: number,
+  platform = '아이콘'
+): {
   kind: 'DEPOSIT_SETTLEMENT' | 'DEPOSIT_OTHER' | 'EXPENSE_DEDUCTION' | 'SKIP';
   expenseCategory?: string;
 } {
@@ -298,7 +316,9 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const pureBase64 = String(imageBase64).replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
+    const pureBase64 = String(imageBase64)
+      .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '')
+      .trim();
     const todayKST = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0];
 
     let prompt = '';
@@ -324,7 +344,7 @@ ${buildDispatchRules(todayKST)}
 
 [유형 C: 경비 영수증 · 교통/숙박 예약 스샷 · 카드/교통카드 이용내역 (docType: "EXPENSE")]
 - 종이 영수증, 코레일톡(KTX/SRT), 티머니GO, 버스타고, 택시, 쏘카/그린카, 야놀자/여기어때, 통신요금, 카드사/간편결제 이용내역 목록
-- 취소/환불/0원 건 제외.
+- 중요: "승인취소", "결제취소", "매출취소", "부분취소", "환불", "취소전표" 표시가 있거나 금액 앞에 마이너스(-)가 붙은 취소 내역 및 0원 건은 절대 expenses 배열에 포함하지 말고 완전히 제외해라.
 - category는 반드시 아래 13개 중 1개:
   "대중교통" | "숙박비" | "식대" | "주유·톨비(자비)" | "차량공유" | "통신비" | "장비·소모품" | "고정비" | "보험료" | "수수료·교육비" | "업무추진비" | "세금/원천징수" | "기타"
 - evidenceType은 반드시 아래 6개 중 1개:
@@ -368,6 +388,7 @@ ${buildDispatchRules(todayKST)}
       "merchant": "상호명/구간",
       "evidenceType": "신용카드",
       "taxHint": "",
+      "isCancelled": false,
       "uncertainFields": []
     }
   ]
@@ -444,7 +465,7 @@ ${buildDispatchRules(todayKST)}
     } else if (mode === 'expense_batch') {
       prompt = `너는 한국 자동차 탁송·대리운전 기사의 종합소득세 신고용 경비 영수증 및 카드·교통 이용내역 전문 분석기다.
 오늘 날짜(KST)는 ${todayKST}이다.
-취소/환불/0원은 제외하고 화면의 모든 정상 결제 항목을 추출해라.
+"승인취소", "결제취소", "매출취소", "부분취소", "환불", 마이너스(-) 금액 및 0원 건은 절대 포함하지 말고 화면의 정상 결제 항목만 추출해라.
 category: "대중교통"|"숙박비"|"식대"|"주유·톨비(자비)"|"차량공유"|"통신비"|"장비·소모품"|"고정비"|"보험료"|"수수료·교육비"|"업무추진비"|"세금/원천징수"|"기타"
 evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|"계좌이체"|"현금"
 반드시 순수 JSON 객체만 반환해라:
@@ -457,6 +478,7 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
       "merchant": "상호명 또는 구간",
       "evidenceType": "신용카드",
       "taxHint": "",
+      "isCancelled": false,
       "uncertainFields": []
     }
   ]
@@ -567,7 +589,7 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
 
       const expenses = (Array.isArray(parsed?.expenses) ? parsed.expenses : [])
         .map((it: any) => normalizeExpenseBatchItem(it, todayKST))
-        .filter((it: any) => it.amount > 0 || it.merchant);
+        .filter((it: any) => !it.isCancelled && (it.amount > 0 || it.merchant));
 
       return res.status(200).json({
         ok: true,
@@ -633,7 +655,7 @@ evidenceType: "신용카드"|"체크카드"|"현금영수증"|"세금계산서"|
         : [];
       const items = rawItems
         .map((it: any) => normalizeExpenseBatchItem(it, todayKST))
-        .filter((it: any) => it.amount > 0 || it.merchant);
+        .filter((it: any) => !it.isCancelled && (it.amount > 0 || it.merchant));
       return res.status(200).json({ ok: true, data: { items } });
     }
 
