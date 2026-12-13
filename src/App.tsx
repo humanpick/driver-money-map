@@ -3737,33 +3737,6 @@ className="w-full mb-2.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#38BDF8]/
 
 {session?.user?.id && (
 
-<BatchDispatchUpload
-
-supabase={supabase}
-
-userId={session.user.id}
-
-existingRecords={records}
-
-onBatchSaved={(newRecords) => {
-
-const merged = [...newRecords, ...records].sort((a, b) => a.date.localeCompare(b.date));
-
-setRecords(merged);
-
-const latestDate = newRecords[newRecords.length - 1]?.date;
-
-if (latestDate) {
-
-const [y, m] = latestDate.split('-');
-
-setCurrentCalDate(new Date(Number(y), Number(m) - 1, 1));
-
-}
-
-}}
-
-/>
 
 )}
 
@@ -4555,58 +4528,7 @@ return (
 
       {session?.user?.id && (
         <div className="mb-4">
-          <MileageSettlementUpload
-            supabase={supabase}
-            userId={session.user.id}
-            existingRecords={records}
-            onRecordsSettled={(updates) => {
-              const map = new globalThis.Map(updates.map((u) => [u.id, u]));
-              setRecords((prev) =>
-                prev.map((r) => {
-                  const u = map.get(r.id);
-                  return u
-                    ? {
-                        ...r,
-                        isGrossPaid: u.isGrossPaid,
-                        isExpensePaid: u.isExpensePaid,
-                        paidAt: u.paidAt,
-                      }
-                    : r;
-                })
-              );
-            }}
-            onSaveExpenses={async (items) => {
-              const baseTs = Date.now();
-              const payloads = items.map((item, idx) => ({
-                id: `exp_mileage_${baseTs}_${idx}`,
-                user_id: session.user.id,
-                date: item.date,
-                category: item.category,
-                amount: item.amount,
-                memo: item.memo,
-                platform: item.platform === '은행' ? '공통' : (item.platform || '공통'),
-              }));
-              let { error } = await supabase.from('expenses').insert(payloads);
-              if (error && error.message.includes('platform')) {
-                const fb = payloads.map(({ platform, ...rest }) => rest);
-                const retry = await supabase.from('expenses').insert(fb);
-                error = retry.error;
-              }
-              if (error) {
-                return { ok: false, error: error.message };
-              }
-              const added: ExpenseRecord[] = payloads.map((p) => ({
-                id: p.id,
-                date: p.date,
-                category: p.category,
-                amount: p.amount,
-                memo: p.memo,
-                platform: p.platform,
-              }));
-              setExpenses((prev) => [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date)));
-              return { ok: true };
-            }}
-          />
+
         </div>
       )}
 
@@ -4758,21 +4680,6 @@ return (
 <div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg h-fit">
 
 <h3 className="text-sm font-bold text-white mb-1 flex items-center gap-2"><PlusCircle className="w-4 h-4 text-[#EC4899]" />일반 경비 지출 등록</h3>
-
-<div className="mt-3">
-                  {session?.user?.id && (
-                    <ExpenseReceiptUpload
-                      supabase={supabase}
-                      userId={session.user.id}
-                      existingExpenses={expenses}
-                      onExpensesSaved={(added) => {
-                        setExpenses((prev) =>
-                          [...prev, ...added].sort((a, b) => a.date.localeCompare(b.date))
-                        );
-                      }}
-                    />
-                  )}
-                </div>
 
 
 <form onSubmit={handleAddExpense} className="space-y-3.5 mt-4">
