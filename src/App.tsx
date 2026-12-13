@@ -4652,6 +4652,14 @@ return (
           {/* 대납 경비 전체 선택 & 일괄 삭제 액션 바 */}
           {claimsWithExpense.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 bg-[#0B1120] px-3 py-1.5 rounded-xl border border-[#EC4899]/35">
+              <button
+  type="button"
+  disabled={clearingClaimExpenses}
+  onClick={handleMergeStandaloneAdvancesByDate}
+  className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] border border-[#38BDF8]/40 text-[11px] font-extrabold cursor-pointer transition-all disabled:opacity-50"
+>
+  🔄 같은 날짜 일지로 자동 합치기
+</button>
               <label className="flex items-center gap-1.5 text-xs font-bold text-amber-300 cursor-pointer select-none">
                 <input
                   type="checkbox"
