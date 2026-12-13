@@ -2955,8 +2955,9 @@ const platformTotalRecoveredAmount = platformRecoveredRecords.reduce((sum, r) =>
 
 
 
-const monthlyRecords = records.filter((r) => (r.date || '').startsWith(currentMonthPrefix));
-
+const monthlyRecords = records.filter(
+  (r) => String(r.date || '').startsWith(activeYm) && (Number(r.grossAmount) || 0) > 0
+);
 const prevMonthlyRecords = records.filter((r) => (r.date || '').startsWith(prevMonthPrefix));
 
 const monthlyExpenses = expenses.filter((e) => (e.date || '').startsWith(currentMonthPrefix));
@@ -4687,10 +4688,27 @@ return (
               : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
           </div>
         ) : (
-          filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
+filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
             const isExpSelected = selectedClaimExpenseIds.includes(r.id);
+            const isSeparateAdvanceCard =
+              (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+
+            // 별도 분리된 주유/대납 카드일 경우 메모에서 주유소/상호명 추출
+            const memoClean = String(r.memo || '').replace(/^\[대납주유·분리\]\s*/, '');
+            const memoParts = memoClean.split('·').map((s) => s.trim());
+            const advanceTitle =
+              memoParts.length > 1 && memoParts[memoParts.length - 1]
+                ? memoParts[memoParts.length - 1]
+                : r.destination && r.destination !== '확인필요'
+                ? `${r.departure} → ${r.destination}`
+                : r.departure || '대납 주유비';
+            const advanceRouteSub =
+              memoParts.length > 1 ? memoParts.slice(0, -1).join(' · ') : '';
+
             const cardBorderClass = isExpSelected
               ? 'border-[#EC4899] ring-1 ring-[#EC4899]/50'
+              : isSeparateAdvanceCard
+              ? 'border-amber-400/50 hover:border-amber-400'
               : trafficLevel === 'red'
               ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
               : trafficLevel === 'yellow'
@@ -4710,7 +4728,7 @@ return (
                 className={`bg-[#0B1120] border rounded-xl p-5 flex flex-col justify-between transition-all ${cardBorderClass}`}
               >
                 <div>
-                  <div className="flex justify-between items-start gap-2 mb-2">
+                  <div className="flex justify-between items-start gap-2 mb-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {expAmt > 0 && (
                         <input
@@ -4727,6 +4745,11 @@ return (
                       <span className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold rounded">
                         {r.platform || '미지정'}
                       </span>
+                      {isSeparateAdvanceCard && (
+                        <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-extrabold rounded">
+                          ⛽ 대납단독
+                        </span>
+                      )}
                       {r.claimSentAt && (
                         <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded">
                           문자발송됨
@@ -4736,50 +4759,79 @@ return (
                     <span className="text-[10px] text-slate-400 font-mono shrink-0">{r.date}</span>
                   </div>
 
-                  {isFuelOnlyUnpaid && (
+                  {/* 운임+주유 합산 카드인데 주유비만 남은 경우에만 경고 표시 */}
+                  {!isSeparateAdvanceCard && isFuelOnlyUnpaid && (
                     <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5">
                       <Fuel className="w-3.5 h-3.5 shrink-0" />
                       ⚠️ 대납(주유/경비) {expAmt.toLocaleString()}원만 미입금
                     </div>
                   )}
 
-                  <div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5">
-                    <span>{r.departure}</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" />
-                    <span>{r.destination}</span>
-                  </div>
-
-                  <div className="text-xs text-slate-400 mt-3 space-y-1">
-                    <div className="flex justify-between">
-                      <span>탁송운임</span>
-                      <span className={r.isGrossPaid ? 'text-emerald-400 line-through' : 'text-white'}>
-                        {r.grossAmount.toLocaleString()}원
-                      </span>
-                    </div>
-                    {expAmt > 0 && (
-                      <div className="flex justify-between">
-                        <span>대납 경비</span>
-                        <span className={r.isExpensePaid ? 'text-emerald-400 line-through' : 'text-amber-300 font-bold'}>
+                  {isSeparateAdvanceCard ? (
+                    <>
+                      <div className="font-extrabold text-amber-300 text-sm mb-1 flex items-center gap-1.5">
+                        <Fuel className="w-4 h-4 shrink-0" />
+                        <span>{advanceTitle}</span>
+                      </div>
+                      {advanceRouteSub && (
+                        <div className="text-[11px] text-slate-400 mb-2">
+                          운행구간: {advanceRouteSub}
+                        </div>
+                      )}
+                      <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 flex justify-between items-center">
+                        <span className="text-xs font-bold text-slate-300">대납 청구액</span>
+                        <span className="text-base font-extrabold text-amber-300">
                           {expAmt.toLocaleString()}원
                         </span>
                       </div>
-                    )}
-                    {r.memo && <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">📝 {r.memo}</div>}
-                  </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5">
+                        <span>{r.departure}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" />
+                        <span>{r.destination}</span>
+                      </div>
+
+                      <div className="text-xs text-slate-400 mt-3 space-y-1">
+                        <div className="flex justify-between">
+                          <span>탁송운임</span>
+                          <span className={r.isGrossPaid ? 'text-emerald-400 line-through' : 'text-white'}>
+                            {r.grossAmount.toLocaleString()}원
+                          </span>
+                        </div>
+                        {expAmt > 0 && (
+                          <div className="flex justify-between">
+                            <span>대납 경비</span>
+                            <span className={r.isExpensePaid ? 'text-emerald-400 line-through' : 'text-amber-300 font-bold'}>
+                              {expAmt.toLocaleString()}원
+                            </span>
+                          </div>
+                        )}
+                        {r.memo && (
+                          <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">
+                            📝 {r.memo}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-2.5">
                   <div className="flex flex-col sm:flex-row gap-2">
-                    <button
-                      onClick={() => toggleGrossPaid(r.id)}
-                      className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                        r.isGrossPaid
-                          ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
-                          : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
-                    </button>
+                    {!isSeparateAdvanceCard && (
+                      <button
+                        onClick={() => toggleGrossPaid(r.id)}
+                        className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                          r.isGrossPaid
+                            ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
+                            : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
+                      </button>
+                    )}
                     {expAmt > 0 && (
                       <button
                         onClick={() => toggleExpensePaid(r.id)}
