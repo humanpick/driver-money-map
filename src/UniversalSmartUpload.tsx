@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Car,
   Info,
+  Fuel,
 } from 'lucide-react';
 
 export interface UniversalDrivingRecord {
@@ -96,6 +97,13 @@ interface DraftExpense {
   linkedRecordId: string;
   count: number;
   uncertainFields: string[];
+}
+
+interface QuickAdvanceEntry {
+  id: string;
+  recordId: string;
+  kind: 'FUEL' | 'EXTRA';
+  amount: number;
 }
 
 interface MatchTarget {
@@ -222,7 +230,7 @@ const parseExcelDate = (rawVal: any, fallback: string): string => {
   if (full) {
     return `${full[1]}-${String(Number(full[2])).padStart(2, '0')}-${String(Number(full[3])).padStart(2, '0')}`;
   }
-  const shortYear = s.match(/^(\d{2})[./-](\d{1,2})[./-](\d{1,2})/);
+  const shortYear = s.match(/^(\d{2})[./-](\d{1,2})[./-](\d{1,2})$/);
   if (shortYear) {
     return `20${shortYear[1]}-${String(Number(shortYear[2])).padStart(2, '0')}-${String(Number(shortYear[3])).padStart(2, '0')}`;
   }
@@ -282,6 +290,7 @@ const isReimbursableReceipt = (merchant: string, category: string): boolean => {
   );
 };
 
+// 영수증 날짜 기준 최적 운행 건 ID 탐색 (당일 → 전날 → ±3일 이내 가장 가까운 운행 건)
 const findBestMatchRecordId = (
   receiptDate: string,
   candidates: Array<{ id: string; date: string }>
@@ -292,15 +301,15 @@ const findBestMatchRecordId = (
 
   const d = new Date(`${receiptDate}T00:00:00+09:00`);
   if (!isNaN(d.getTime())) {
-    d.setDate(d.getDate() - 1);
-    const prevDate = d.toISOString().slice(0, 10);
-    const prevDay = candidates.filter((r) => String(r.date || '') === prevDate);
-    if (prevDay.length > 0) return prevDay[prevDay.length - 1].id;
+    for (const offset of [-1, 1, -2, 2, -3, 3]) {
+      const probe = new Date(d.getTime() + offset * 86400000).toISOString().slice(0, 10);
+      const hit = candidates.filter((r) => String(r.date || '') === probe);
+      if (hit.length > 0) return hit[hit.length - 1].id;
+    }
   }
   return '';
 };
 
-// 내장 XLSX 라이브러리로 엑셀 직접 파싱 (로지 통장식로그는 즉시 분류, 기타 엑셀은 캔버스 변환)
 const processExcelFileDirect = async (
   file: File,
   today: string,
@@ -324,7 +333,6 @@ const processExcelFileDirect = async (
   );
   if (rows.length === 0) throw new Error('엑셀에 데이터가 없습니다.');
 
-  // 상단 5행 이내에서 헤더 행 자동 탐색 ('일시' 또는 '타입' 또는 '금액' 포함 행)
   let headerIdx = 0;
   for (let i = 0; i < Math.min(5, rows.length); i++) {
     const joined = rows[i].map((c) => String(c ?? '').trim()).join('|');
@@ -342,7 +350,6 @@ const processExcelFileDirect = async (
   const amtColIdx = headerRow.findIndex((h) => h === '금액' || h.includes('입출금액') || h.includes('거래금액'));
   const noteColIdx = headerRow.findIndex((h) => h === '비고' || h.includes('적요') || h.includes('내용'));
 
-  // 로지 통장식로그 양식('타입' + '금액' 컬럼 존재)인 경우 AI API 호출 없이 0.1초 만에 직접 파싱!
   if (typeColIdx !== -1 && amtColIdx !== -1) {
     const directExpenses: DraftExpense[] = [];
     const directDeposits: DraftDeposit[] = [];
@@ -381,7 +388,6 @@ const processExcelFileDirect = async (
       }
 
       if (isDeposit) {
-        // 가상계좌 본인충전, 산재·고용보험 정산/환급 등은 입금 매칭에서 자동 제외
         if (
           desc.includes('가상계좌입금') ||
           desc.includes('산재보험') ||
@@ -486,7 +492,6 @@ const processExcelFileDirect = async (
     };
   }
 
-  // 일반 은행/카드사 엑셀·CSV는 캔버스 슬라이스로 변환해 AI 분석 전달
   const rowsPerSlice = 25;
   const slices: Array<{ base64: string; mimeType: string }> = [];
 
@@ -726,9 +731,16 @@ export default function UniversalSmartUpload({
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
+  // 3. 입금매칭 탭에서 즉석으로 주유비·대납비를 운행 건에 붙이기 위한 상태
+  const [quickAdvances, setQuickAdvances] = useState<QuickAdvanceEntry[]>([]);
+  const [quickRecordId, setQuickRecordId] = useState<string>('');
+  const [quickKind, setQuickKind] = useState<'FUEL' | 'EXTRA'>('FUEL');
+  const [quickAmount, setQuickAmount] = useState<string>('');
+
   const buildVirtualRecords = (
     curDispatches: DraftDispatch[],
-    curExpenses: DraftExpense[]
+    curExpenses: DraftExpense[],
+    curQuickAdvances: QuickAdvanceEntry[]
   ): VirtualRecord[] => {
     const map = new Map<string, VirtualRecord>();
 
@@ -784,6 +796,13 @@ export default function UniversalSmartUpload({
         else target.extraExpenseAmount += amt;
       });
 
+    curQuickAdvances.forEach((qa) => {
+      const target = map.get(qa.recordId);
+      if (!target || qa.amount <= 0) return;
+      if (qa.kind === 'FUEL') target.fuelAmount += qa.amount;
+      else target.extraExpenseAmount += qa.amount;
+    });
+
     return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   };
 
@@ -821,7 +840,7 @@ export default function UniversalSmartUpload({
           amount: expAmt,
           withheldAmount: expAmt,
           netAmount: expAmt,
-          label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+          label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납(주유/경비) ${expAmt.toLocaleString()}원`,
         });
       }
     });
@@ -1036,7 +1055,7 @@ export default function UniversalSmartUpload({
                 {
                   recordId: r.id,
                   kind: 'EXPENSE',
-                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납(주유/경비) ${expAmt.toLocaleString()}원`,
                   expectedAmount: expAmt,
                 },
               ],
@@ -1052,7 +1071,7 @@ export default function UniversalSmartUpload({
                 {
                   recordId: r.id,
                   kind: 'EXPENSE',
-                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납 ${expAmt.toLocaleString()}원`,
+                  label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 대납(주유/경비) ${expAmt.toLocaleString()}원`,
                   expectedAmount: expAmt,
                 },
               ],
@@ -1104,8 +1123,8 @@ export default function UniversalSmartUpload({
   };
 
   const virtualRecords = useMemo(
-    () => buildVirtualRecords(dispatches, expenses),
-    [dispatches, expenses, existingRecords]
+    () => buildVirtualRecords(dispatches, expenses, quickAdvances),
+    [dispatches, expenses, quickAdvances, existingRecords]
   );
 
   const unpaidTicketOptions = useMemo(
@@ -1194,6 +1213,34 @@ export default function UniversalSmartUpload({
     );
   };
 
+  // 3. 입금매칭 탭에서 주유비·대납비를 운행 건에 즉석 연결하고 즉시 재매칭
+  const handleAddQuickAdvance = () => {
+    const amt = toNumber(quickAmount);
+    if (!quickRecordId) {
+      alert('주유·대납비를 합산할 운행 건을 먼저 선택해 주세요.');
+      return;
+    }
+    if (amt <= 0) {
+      alert('주유·대납 금액을 입력해 주세요.');
+      return;
+    }
+    const nextList: QuickAdvanceEntry[] = [
+      ...quickAdvances,
+      { id: `qa_${Date.now()}`, recordId: quickRecordId, kind: quickKind, amount: amt },
+    ];
+    setQuickAdvances(nextList);
+    setQuickAmount('');
+    const vRecs = buildVirtualRecords(dispatches, expenses, nextList);
+    setDeposits((prev) => matchDepositsEngine(prev, vRecs));
+  };
+
+  const handleRemoveQuickAdvance = (id: string) => {
+    const nextList = quickAdvances.filter((q) => q.id !== id);
+    setQuickAdvances(nextList);
+    const vRecs = buildVirtualRecords(dispatches, expenses, nextList);
+    setDeposits((prev) => matchDepositsEngine(prev, vRecs));
+  };
+
   const matchedDepositsList = deposits.filter((d) => d.targets.length > 0);
   const allMatchedDepositsSelected =
     matchedDepositsList.length > 0 && matchedDepositsList.every((d) => d.selected);
@@ -1221,13 +1268,13 @@ export default function UniversalSmartUpload({
   };
 
   const handleRecomputeMatches = () => {
-    const vRecs = buildVirtualRecords(dispatches, expenses);
+    const vRecs = buildVirtualRecords(dispatches, expenses, quickAdvances);
     setDeposits((prev) => matchDepositsEngine(prev, vRecs));
   };
 
   const handleSwitchTab = (tab: 'dispatches' | 'expenses' | 'deposits' | 'skipped') => {
     if (tab === 'deposits' && deposits.length > 0) {
-      const vRecs = buildVirtualRecords(dispatches, expenses);
+      const vRecs = buildVirtualRecords(dispatches, expenses, quickAdvances);
       setDeposits((prev) => matchDepositsEngine(prev, vRecs));
     }
     setActiveTab(tab);
@@ -1581,7 +1628,8 @@ export default function UniversalSmartUpload({
         return;
       }
 
-      const vRecs = buildVirtualRecords(collectedDispatches, collectedExpenses);
+      setQuickAdvances([]);
+      const vRecs = buildVirtualRecords(collectedDispatches, collectedExpenses, []);
       const matchedDeposits = matchDepositsEngine(collectedDeposits, vRecs);
 
       setDispatches(collectedDispatches);
@@ -1727,6 +1775,7 @@ export default function UniversalSmartUpload({
     selectedDispatches.length +
     selectedSelfExpenses.length +
     selectedAdvanceExpenses.length +
+    quickAdvances.length +
     selectedDeposits.length;
 
   const handleSaveAllSequentially = async () => {
@@ -1744,6 +1793,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
+      // 2단계 대납 경비 + 3단계 즉석 추가 주유/대납비를 운행 ID별로 합산
       const advanceByRecordId = new Map<string, { fuel: number; extra: number }>();
       selectedAdvanceExpenses.forEach((e) => {
         const prev = advanceByRecordId.get(e.linkedRecordId) || { fuel: 0, extra: 0 };
@@ -1751,6 +1801,12 @@ export default function UniversalSmartUpload({
         if (e.advanceKind === 'FUEL') prev.fuel += amt;
         else prev.extra += amt;
         advanceByRecordId.set(e.linkedRecordId, prev);
+      });
+      quickAdvances.forEach((qa) => {
+        const prev = advanceByRecordId.get(qa.recordId) || { fuel: 0, extra: 0 };
+        if (qa.kind === 'FUEL') prev.fuel += qa.amount;
+        else prev.extra += qa.amount;
+        advanceByRecordId.set(qa.recordId, prev);
       });
 
       // STEP 1: 신규 운행 일지 DB 저장
@@ -1838,7 +1894,7 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비 업데이트
+      // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비(2단계 + 3단계 즉석 추가분) 업데이트
       for (const [recId, adv] of advanceByRecordId.entries()) {
         if (tempIdToRealId.has(recId)) continue;
         const orig = existingRecords.find((r) => r.id === recId);
@@ -1972,12 +2028,14 @@ export default function UniversalSmartUpload({
       setModalOpen(false);
       setDispatches([]);
       setExpenses([]);
+      setQuickAdvances([]);
       setDeposits([]);
       setSkipped([]);
 
+      const totalAdvCnt = selectedAdvanceExpenses.length + quickAdvances.length;
       alert(
         `통합 장부 반영 완료!\n• 운행 일지 등록: ${addedRecords.length}건\n• 경비·공제 등록: ${addedExpenses.length}건${
-          selectedAdvanceExpenses.length > 0 ? ` (대납 합산 ${selectedAdvanceExpenses.length}건)` : ''
+          totalAdvCnt > 0 ? ` (대납 합산 ${totalAdvCnt}건)` : ''
         }\n• 입금 완료 처리: ${settledCount}건`
       );
     } catch (err: any) {
@@ -2468,7 +2526,7 @@ export default function UniversalSmartUpload({
                                 className="w-full px-2 py-1.5 rounded-lg text-xs"
                               >
                                 <option value="">-- 합산할 운행 건 선택 (선택 시 3단계 입금매칭 자동 반영) --</option>
-                                {virtualRecords.slice(0, 60).map((r) => (
+                                {virtualRecords.slice(0, 80).map((r) => (
                                   <option key={r.id} value={r.id}>
                                     {r.isNew ? '🆕 ' : ''}[{r.date}] {r.departure}→{r.destination} (운임{' '}
                                     {r.grossAmount.toLocaleString()}원)
@@ -2488,7 +2546,8 @@ export default function UniversalSmartUpload({
             {/* ================= TAB 3: 고도화 입금 매칭 ================= */}
             {activeTab === 'deposits' && (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
+                {/* 상단 일괄 선택 및 재계산 바 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2 text-xs">
                   <div className="flex flex-wrap items-center gap-3">
                     {matchedDepositsList.length > 0 && (
                       <label className="flex items-center gap-2 font-extrabold text-white cursor-pointer select-none">
@@ -2526,6 +2585,89 @@ export default function UniversalSmartUpload({
                       <RefreshCw className="w-3 h-3"/> 매칭 다시 계산
                     </button>
                   </div>
+                </div>
+
+                {/* 주유비·대납비 즉석 추가 및 자동 매칭 바 */}
+                <div className="bg-[#0B1120] border border-amber-400/35 rounded-xl p-2.5 mb-2.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                      <Fuel className="w-3.5 h-3.5"/>
+                      주유·대납비 내역이 안 뜰 때 → 운행 건에 주유·대납비 즉석 연결 & 자동 매칭
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                    <div className="sm:col-span-6">
+                      <select
+                        value={quickRecordId}
+                        onChange={(e) => setQuickRecordId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                      >
+                        <option value="">-- 주유·대납비를 합산할 운행 건 선택 --</option>
+                        {virtualRecords.slice(0, 80).map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.isNew ? '🆕 ' : ''}[{r.date}] {r.departure}→{r.destination} (운임{' '}
+                            {r.grossAmount.toLocaleString()}원
+                            {r.fuelAmount + r.extraExpenseAmount > 0
+                              ? ` · 기존대납 ${(r.fuelAmount + r.extraExpenseAmount).toLocaleString()}원`
+                              : ''}
+                            )
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <select
+                        value={quickKind}
+                        onChange={(e) => setQuickKind(e.target.value as 'FUEL' | 'EXTRA')}
+                        className="w-full px-2 py-1.5 rounded-lg text-xs"
+                      >
+                        <option value="FUEL">대납 주유비</option>
+                        <option value="EXTRA">대납 톨비/기타</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <input
+                        type="text"
+                        value={quickAmount}
+                        onChange={(e) => setQuickAmount(formatComma(e.target.value))}
+                        placeholder="금액(원)"
+                        className="w-full px-2.5 py-1.5 rounded-lg text-xs text-right"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={handleAddQuickAdvance}
+                        className="w-full py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0B1120] text-xs font-extrabold cursor-pointer transition-all"
+                      >
+                        + 추가·매칭
+                      </button>
+                    </div>
+                  </div>
+
+                  {quickAdvances.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {quickAdvances.map((qa) => {
+                        const rec = virtualRecords.find((r) => r.id === qa.recordId);
+                        return (
+                          <span
+                            key={qa.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold"
+                          >
+                            ⛽ [{rec?.date}] {rec?.departure}→{rec?.destination} ·{' '}
+                            {qa.kind === 'FUEL' ? '주유' : '대납'} {qa.amount.toLocaleString()}원
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveQuickAdvance(qa.id)}
+                              className="hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3 h-3"/>
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
@@ -2702,7 +2844,7 @@ export default function UniversalSmartUpload({
                 {saving
                   ? '일지 → 경비 → 입금매칭 순서대로 저장 중...'
                   : `한 번에 저장 (일지 ${selectedDispatches.length} · 경비 ${
-                      selectedSelfExpenses.length + selectedAdvanceExpenses.length
+                      selectedSelfExpenses.length + selectedAdvanceExpenses.length + quickAdvances.length
                     } · 입금 ${selectedDeposits.length})`}
               </button>
             </div>
