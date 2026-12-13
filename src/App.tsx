@@ -759,6 +759,62 @@ const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 const [claimFilter, setClaimFilter] = useState<'ALL' | 'D5' | 'FUEL_ONLY'>('ALL');
 const [claimMonthFilter, setClaimMonthFilter] = useState<string>('ALL');
 
+const [selectedClaimExpenseIds, setSelectedClaimExpenseIds] = useState<string[]>([]);
+const [clearingClaimExpenses, setClearingClaimExpenses] = useState(false);
+
+const handleBulkClearClaimExpenses = async () => {
+  if (selectedClaimExpenseIds.length === 0 || clearingClaimExpenses) return;
+  const targetIds = [...selectedClaimExpenseIds];
+  if (
+    !window.confirm(
+      `선택한 ${targetIds.length}건의 대납 경비(주유비·부대비)를 0원으로 삭제하시겠습니까?\n(운행 일지 내역은 삭제되지 않고 대납 금액만 초기화됩니다.)`
+    )
+  ) {
+    return;
+  }
+
+  setClearingClaimExpenses(true);
+  try {
+    for (const id of targetIds) {
+      const rec = records.find((r) => r.id === id);
+      if (!rec) continue;
+      const nextClaimTotal = Math.round(Number(rec.grossAmount) || 0);
+      const { error } = await supabase
+        .from('driving_records')
+        .update({
+          fuel_amount: 0,
+          extra_expense_amount: 0,
+          total_claim_amount: nextClaimTotal,
+          is_expense_paid: false,
+        })
+        .eq('id', id);
+
+      if (error) {
+        alert(`대납 경비 삭제 중 오류 발생: ${error.message}`);
+        return;
+      }
+    }
+
+    const targetSet = new globalThis.Set(targetIds);
+    setRecords((prev) =>
+      prev.map((r) => {
+        if (!targetSet.has(r.id)) return r;
+        return {
+          ...r,
+          fuelAmount: 0,
+          extraExpenseAmount: 0,
+          totalClaimAmount: Math.round(Number(r.grossAmount) || 0),
+          isExpensePaid: false,
+        };
+      })
+    );
+    setSelectedClaimExpenseIds([]);
+    alert(`선택한 ${targetIds.length}건의 대납 경비가 모두 삭제(0원 초기화)되었습니다.`);
+  } finally {
+    setClearingClaimExpenses(false);
+  }
+};
+
 const [offDays, setOffDays] = useState<Record<string, string>>({});
 
 const [offDayModalDate, setOffDayModalDate] = useState<string | null>(null);
@@ -4452,12 +4508,10 @@ return (
     })
     .sort((a, b) => b.dDays - a.dDays);
 
-  // 미수금이 존재하는 월(YYYY-MM) 목록 추출 (최신 달 순)
   const availableClaimMonths = Array.from(
     new Set(enrichedClaims.map((c) => String(c.record.date || '').slice(0, 7)).filter(Boolean))
   ).sort((a, b) => b.localeCompare(a));
 
-  // 월별 필터가 적용된 1차 목록
   const monthScopedClaims =
     claimMonthFilter === 'all'
       ? enrichedClaims
@@ -4466,14 +4520,36 @@ return (
   const urgentCount = monthScopedClaims.filter((c) => c.trafficLevel === 'red').length;
   const fuelOnlyCount = monthScopedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
 
-  // 상태 필터(전체 / D+5 경보 / 주유비만 미입금) 적용된 최종 목록
   const filteredClaims = monthScopedClaims.filter((c) => {
     if (claimFilter === 'urgent') return c.trafficLevel === 'red';
     if (claimFilter === 'fuel_only') return c.isFuelOnlyUnpaid;
     return true;
   });
 
-  // 현재 선택된 조건의 미수금 합계 계산
+  // 현재 화면에 보이는 건 중 대납 경비(expAmt > 0)가 있는 항목만 추출
+  const claimsWithExpense = filteredClaims.filter((c) => c.expAmt > 0);
+  const allExpenseClaimsSelected =
+    claimsWithExpense.length > 0 &&
+    claimsWithExpense.every((c) => selectedClaimExpenseIds.includes(c.record.id));
+
+  const handleToggleAllClaimExpenses = () => {
+    const visibleExpenseIds = claimsWithExpense.map((c) => c.record.id);
+    if (allExpenseClaimsSelected) {
+      const visibleSet = new globalThis.Set(visibleExpenseIds);
+      setSelectedClaimExpenseIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedClaimExpenseIds((prev) =>
+        Array.from(new globalThis.Set([...prev, ...visibleExpenseIds]))
+      );
+    }
+  };
+
+  const handleToggleSingleClaimExpense = (id: string) => {
+    setSelectedClaimExpenseIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const displayedUnpaidAmount = filteredClaims.reduce((sum, { record: r, expAmt }) => {
     const grossUnpaid = !r.isGrossPaid ? Number(r.grossAmount) || 0 : 0;
     const expUnpaid = !r.isExpensePaid ? expAmt : 0;
@@ -4490,7 +4566,7 @@ return (
             {claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
           </h3>
           <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
-            오래된 미수금(D+일) 순으로 정렬되며, 월별로 나눠 모든 건을 확인할 수 있습니다.
+            오래된 미수금(D+일) 순으로 정렬되며, 대납 경비가 있는 건을 전체 선택해 일괄 삭제할 수 있습니다.
           </p>
         </div>
         <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
@@ -4536,40 +4612,70 @@ return (
 
       {/* D+경과일 신호등 & 주유비만 미입금 필터 바 */}
       {unpaidRecords.length > 0 && (
-        <div className="flex flex-wrap gap-2 mb-4">
-          <button
-            type="button"
-            onClick={() => setClaimFilter('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-              claimFilter === 'all'
-                ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]'
-                : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
-            }`}
-          >
-            전체 미수 ({monthScopedClaims.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setClaimFilter(claimFilter === 'urgent' ? 'all' : 'urgent')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-              claimFilter === 'urgent'
-                ? 'bg-[#EC4899] text-white border-[#EC4899] shadow-[0_0_12px_rgba(236,72,153,0.5)]'
-                : 'bg-[#0B1120] text-[#EC4899] border-[#EC4899]/30 hover:border-[#EC4899]'
-            }`}
-          >
-            🔴 D+5 이상 경보 ({urgentCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setClaimFilter(claimFilter === 'fuel_only' ? 'all' : 'fuel_only')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-              claimFilter === 'fuel_only'
-                ? 'bg-amber-500 text-[#0B1120] border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.5)]'
-                : 'bg-[#0B1120] text-amber-300 border-amber-400/30 hover:border-amber-400'
-            }`}
-          >
-            ⛽ 주유·대납만 미입금 ({fuelOnlyCount})
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setClaimFilter('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                claimFilter === 'all'
+                  ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                  : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
+              }`}
+            >
+              전체 미수 ({monthScopedClaims.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimFilter(claimFilter === 'urgent' ? 'all' : 'urgent')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                claimFilter === 'urgent'
+                  ? 'bg-[#EC4899] text-white border-[#EC4899] shadow-[0_0_12px_rgba(236,72,153,0.5)]'
+                  : 'bg-[#0B1120] text-[#EC4899] border-[#EC4899]/30 hover:border-[#EC4899]'
+              }`}
+            >
+              🔴 D+5 이상 경보 ({urgentCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimFilter(claimFilter === 'fuel_only' ? 'all' : 'fuel_only')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                claimFilter === 'fuel_only'
+                  ? 'bg-amber-500 text-[#0B1120] border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.5)]'
+                  : 'bg-[#0B1120] text-amber-300 border-amber-400/30 hover:border-amber-400'
+              }`}
+            >
+              ⛽ 주유·대납만 미입금 ({fuelOnlyCount})
+            </button>
+          </div>
+
+          {/* 대납 경비 전체 선택 & 일괄 삭제 액션 바 */}
+          {claimsWithExpense.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 bg-[#0B1120] px-3 py-1.5 rounded-xl border border-[#EC4899]/35">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-amber-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allExpenseClaimsSelected}
+                  onChange={handleToggleAllClaimExpenses}
+                  className="w-3.5 h-3.5 rounded text-[#EC4899] cursor-pointer"
+                />
+                <span>대납 경비 전체 선택 ({claimsWithExpense.length}건)</span>
+              </label>
+              {selectedClaimExpenseIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingClaimExpenses}
+                  onClick={handleBulkClearClaimExpenses}
+                  className="px-2.5 py-1 rounded-lg bg-[#EC4899] hover:bg-[#DB2777] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-all disabled:opacity-50"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {clearingClaimExpenses
+                    ? '삭제 중...'
+                    : `선택 대납경비 삭제 (${selectedClaimExpenseIds.length}건)`}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -4582,12 +4688,14 @@ return (
           </div>
         ) : (
           filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
-            const cardBorderClass =
-              trafficLevel === 'red'
-                ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
-                : trafficLevel === 'yellow'
-                ? 'border-amber-400/50'
-                : 'border-white/10 hover:border-[#8B5CF6]/50';
+            const isExpSelected = selectedClaimExpenseIds.includes(r.id);
+            const cardBorderClass = isExpSelected
+              ? 'border-[#EC4899] ring-1 ring-[#EC4899]/50'
+              : trafficLevel === 'red'
+              ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
+              : trafficLevel === 'yellow'
+              ? 'border-amber-400/50'
+              : 'border-white/10 hover:border-[#8B5CF6]/50';
 
             const trafficBadge =
               trafficLevel === 'red'
@@ -4604,6 +4712,15 @@ return (
                 <div>
                   <div className="flex justify-between items-start gap-2 mb-2">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {expAmt > 0 && (
+                        <input
+                          type="checkbox"
+                          checked={isExpSelected}
+                          onChange={() => handleToggleSingleClaimExpense(r.id)}
+                          title="대납 경비 삭제 선택"
+                          className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                        />
+                      )}
                       <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
                         {trafficBadge.label}
                       </span>
