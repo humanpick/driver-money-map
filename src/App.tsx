@@ -4732,7 +4732,7 @@ return (
     .sort((a, b) => b.dDays - a.dDays);
 
   const availableClaimMonths = Array.from(
-    new Set(enrichedClaims.map((c) => String(c.record.date || '').slice(0, 7)).filter(Boolean))
+    new globalThis.Set(enrichedClaims.map((c) => String(c.record.date || '').slice(0, 7)).filter(Boolean))
   ).sort((a, b) => b.localeCompare(a));
 
   const monthScopedClaims =
@@ -4751,7 +4751,7 @@ return (
 
   // 같은 날짜(YYYY-MM-DD)의 모든 운행 일지와 주유·대납비를 날짜별 1장으로 통합
   const groupedByDateList = (() => {
-    const map = new Map<
+    const map = new globalThis.Map<
       string,
       {
         date: string;
