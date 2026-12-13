@@ -756,7 +756,8 @@ const [lastDeletedRecords, setLastDeletedRecords] = useState<DrivingRecord[]>([]
 
 const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 
-const [claimFilter, setClaimFilter] = useState<'all' | 'urgent' | 'fuel_only'>('all');
+const [claimFilter, setClaimFilter] = useState<'ALL' | 'D5' | 'FUEL_ONLY'>('ALL');
+const [claimMonthFilter, setClaimMonthFilter] = useState<string>('ALL');
 
 const [offDays, setOffDays] = useState<Record<string, string>>({});
 
@@ -4451,14 +4452,33 @@ return (
     })
     .sort((a, b) => b.dDays - a.dDays);
 
-  const urgentCount = enrichedClaims.filter((c) => c.trafficLevel === 'red').length;
-  const fuelOnlyCount = enrichedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
+  // 미수금이 존재하는 월(YYYY-MM) 목록 추출 (최신 달 순)
+  const availableClaimMonths = Array.from(
+    new Set(enrichedClaims.map((c) => String(c.record.date || '').slice(0, 7)).filter(Boolean))
+  ).sort((a, b) => b.localeCompare(a));
 
-  const filteredClaims = enrichedClaims.filter((c) => {
+  // 월별 필터가 적용된 1차 목록
+  const monthScopedClaims =
+    claimMonthFilter === 'all'
+      ? enrichedClaims
+      : enrichedClaims.filter((c) => String(c.record.date || '').startsWith(claimMonthFilter));
+
+  const urgentCount = monthScopedClaims.filter((c) => c.trafficLevel === 'red').length;
+  const fuelOnlyCount = monthScopedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
+
+  // 상태 필터(전체 / D+5 경보 / 주유비만 미입금) 적용된 최종 목록
+  const filteredClaims = monthScopedClaims.filter((c) => {
     if (claimFilter === 'urgent') return c.trafficLevel === 'red';
     if (claimFilter === 'fuel_only') return c.isFuelOnlyUnpaid;
     return true;
   });
+
+  // 현재 선택된 조건의 미수금 합계 계산
+  const displayedUnpaidAmount = filteredClaims.reduce((sum, { record: r, expAmt }) => {
+    const grossUnpaid = !r.isGrossPaid ? Number(r.grossAmount) || 0 : 0;
+    const expUnpaid = !r.isExpensePaid ? expAmt : 0;
+    return sum + grossUnpaid + expUnpaid;
+  }, 0);
 
   return (
     <div className="glass-card rounded-xl p-5 sm:p-6 shadow-lg fade-in-text">
@@ -4466,16 +4486,53 @@ return (
         <div>
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-[#8B5CF6]" />
-            미입금 청구 대상 ({unpaidRecords.length}건)
+            미입금 청구 대상 ({filteredClaims.length}건
+            {claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
           </h3>
           <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
-            오래된 미수금(D+일) 순으로 정렬되며, 주유비만 미입금된 건을 따로 경보합니다.
+            오래된 미수금(D+일) 순으로 정렬되며, 월별로 나눠 모든 건을 확인할 수 있습니다.
           </p>
         </div>
         <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
-          총 미수금 {totalUnpaidAmount.toLocaleString()}원
+          {claimMonthFilter === 'all'
+            ? `총 미수금 ${totalUnpaidAmount.toLocaleString()}원`
+            : `${claimMonthFilter} 미수금 ${displayedUnpaidAmount.toLocaleString()}원`}
         </span>
       </div>
+
+      {/* 월별 탭 선택 바 */}
+      {unpaidRecords.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3 border-b border-white/10">
+          <button
+            type="button"
+            onClick={() => setClaimMonthFilter('all')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition-all cursor-pointer ${
+              claimMonthFilter === 'all'
+                ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.4)]'
+                : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-white/30'
+            }`}
+          >
+            전체 ({enrichedClaims.length}건)
+          </button>
+          {availableClaimMonths.map((ym) => {
+            const cnt = enrichedClaims.filter((c) => String(c.record.date || '').startsWith(ym)).length;
+            return (
+              <button
+                key={ym}
+                type="button"
+                onClick={() => setClaimMonthFilter(ym)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition-all cursor-pointer ${
+                  claimMonthFilter === ym
+                    ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.4)]'
+                    : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-white/30'
+                }`}
+              >
+                {ym.replace('-', '년 ')}월 ({cnt}건)
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* D+경과일 신호등 & 주유비만 미입금 필터 바 */}
       {unpaidRecords.length > 0 && (
@@ -4489,7 +4546,7 @@ return (
                 : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
             }`}
           >
-            전체 미수 ({enrichedClaims.length})
+            전체 미수 ({monthScopedClaims.length})
           </button>
           <button
             type="button"
@@ -4516,12 +4573,6 @@ return (
         </div>
       )}
 
-      {session?.user?.id && (
-        <div className="mb-4">
-
-        </div>
-      )}
-
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredClaims.length === 0 ? (
           <div className="col-span-full text-center py-10 text-slate-500 text-xs">
@@ -4530,7 +4581,7 @@ return (
               : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
           </div>
         ) : (
-          filteredClaims.slice(0, visibleClaimCount).map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
+          filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
             const cardBorderClass =
               trafficLevel === 'red'
                 ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
@@ -4659,7 +4710,6 @@ return (
     </div>
   );
 })()}
-
 
 {activeTab === 'expense' && (
 
