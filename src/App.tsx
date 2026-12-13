@@ -979,11 +979,13 @@ const handleMergeStandaloneAdvancesByDate = async () => {
         })
     );
     setSelectedClaimExpenseIds([]);
-    alert(`총 ${deleteIds.length}건의 주유·대납비가 같은 날짜 운행 일지로 깔끔하게 합쳐졌습니다!`);
+  alert(`총 ${deleteIds.length}건의 주유·대납비가 같은 날짜 운행 일지로 깔끔하게 합쳐졌습니다!`);
   } finally {
     setClearingClaimExpenses(false);
   }
 };
+
+const handleBulkClearClaimExpenses = async () => {
   if (selectedClaimExpenseIds.length === 0 || clearingClaimExpenses) return;
   const targetIds = [...selectedClaimExpenseIds];
   if (
@@ -3176,7 +3178,7 @@ const platformTotalRecoveredAmount = platformRecoveredRecords.reduce((sum, r) =>
 
 
 const monthlyRecords = records.filter(
-  (r) => (r.date || '').startsWith(prevMonthPrefix) && (Number(r.grossAmount) || 0) > 0
+  (r) => (r.date || '').startsWith(currentMonthPrefix) && (Number(r.grossAmount) || 0) > 0
 );
 const prevMonthlyRecords = records.filter((r) => (r.date || '').startsWith(prevMonthPrefix));
 
@@ -4734,7 +4736,7 @@ return (
   ).sort((a, b) => b.localeCompare(a));
 
   const monthScopedClaims =
-    claimMonthFilter === 'all'
+    claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
       ? enrichedClaims
       : enrichedClaims.filter((c) => String(c.record.date || '').startsWith(claimMonthFilter));
 
@@ -4742,12 +4744,56 @@ return (
   const fuelOnlyCount = monthScopedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
 
   const filteredClaims = monthScopedClaims.filter((c) => {
-    if (claimFilter === 'urgent') return c.trafficLevel === 'red';
-    if (claimFilter === 'fuel_only') return c.isFuelOnlyUnpaid;
+    if (claimFilter === 'D5') return c.trafficLevel === 'red';
+    if (claimFilter === 'FUEL_ONLY') return c.isFuelOnlyUnpaid;
     return true;
   });
 
-  // 현재 화면에 보이는 건 중 대납 경비(expAmt > 0)가 있는 항목만 추출
+  // 같은 날짜(YYYY-MM-DD)의 모든 운행 일지와 주유·대납비를 날짜별 1장으로 통합
+  const groupedByDateList = (() => {
+    const map = new Map<
+      string,
+      {
+        date: string;
+        dDays: number;
+        trafficLevel: 'green' | 'yellow' | 'red';
+        items: typeof filteredClaims;
+        totalGross: number;
+        unpaidGross: number;
+        totalExp: number;
+        unpaidExp: number;
+        platforms: string[];
+      }
+    >();
+
+    filteredClaims.forEach((item) => {
+      const dt = item.record.date || '날짜미상';
+      const prev = map.get(dt) || {
+        date: dt,
+        dDays: item.dDays,
+        trafficLevel: item.trafficLevel,
+        items: [],
+        totalGross: 0,
+        unpaidGross: 0,
+        totalExp: 0,
+        unpaidExp: 0,
+        platforms: [],
+      };
+      prev.items.push(item);
+      const g = Number(item.record.grossAmount) || 0;
+      const e = item.expAmt;
+      prev.totalGross += g;
+      if (!item.record.isGrossPaid) prev.unpaidGross += g;
+      prev.totalExp += e;
+      if (!item.record.isExpensePaid) prev.unpaidExp += e;
+      const pf = item.record.platform || '미지정';
+      if (pf !== '미지정' && !prev.platforms.includes(pf)) prev.platforms.push(pf);
+      map.set(dt, prev);
+    });
+
+    return Array.from(map.values()).sort((a, b) => b.dDays - a.dDays);
+  })();
+
   const claimsWithExpense = filteredClaims.filter((c) => c.expAmt > 0);
   const allExpenseClaimsSelected =
     claimsWithExpense.length > 0 &&
@@ -4783,28 +4829,55 @@ return (
         <div>
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-[#8B5CF6]" />
-            미입금 청구 대상 ({filteredClaims.length}건
-            {claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
+            미입금 청구 대상 ({claimGroupByDate ? `${groupedByDateList.length}일 · 총 ${filteredClaims.length}건` : `${filteredClaims.length}건`}
+            {claimMonthFilter !== 'ALL' && claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
           </h3>
           <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
-            오래된 미수금(D+일) 순으로 정렬되며, 대납 경비가 있는 건을 전체 선택해 일괄 삭제할 수 있습니다.
+            같은 날짜의 모든 운행 일지와 주유비를 한 장의 카드로 묶어서 한 번에 정산·입금확인할 수 있습니다.
           </p>
         </div>
-        <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
-          {claimMonthFilter === 'all'
-            ? `총 미수금 ${totalUnpaidAmount.toLocaleString()}원`
-            : `${claimMonthFilter} 미수금 ${displayedUnpaidAmount.toLocaleString()}원`}
-        </span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl overflow-hidden border border-[#8B5CF6]/40 bg-[#0B1120] p-0.5">
+            <button
+              type="button"
+              onClick={() => setClaimGroupByDate(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-all ${
+                claimGroupByDate
+                  ? 'bg-[#8B5CF6] text-white shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              📅 날짜별 묶음 ({groupedByDateList.length}일)
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimGroupByDate(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-all ${
+                !claimGroupByDate
+                  ? 'bg-[#8B5CF6] text-white shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              📋 건별 개별 ({filteredClaims.length}건)
+            </button>
+          </div>
+
+          <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
+            {claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
+              ? `총 미수금 ${totalUnpaidAmount.toLocaleString()}원`
+              : `${claimMonthFilter} 미수금 ${displayedUnpaidAmount.toLocaleString()}원`}
+          </span>
+        </div>
       </div>
 
-      {/* 월별 탭 선택 바 */}
       {unpaidRecords.length > 0 && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3 border-b border-white/10">
           <button
             type="button"
-            onClick={() => setClaimMonthFilter('all')}
+            onClick={() => setClaimMonthFilter('ALL')}
             className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition-all cursor-pointer ${
-              claimMonthFilter === 'all'
+              claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
                 ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                 : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-white/30'
             }`}
@@ -4831,15 +4904,14 @@ return (
         </div>
       )}
 
-      {/* D+경과일 신호등 & 주유비만 미입금 필터 바 */}
       {unpaidRecords.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setClaimFilter('all')}
+              onClick={() => setClaimFilter('ALL')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                claimFilter === 'all'
+                claimFilter === 'ALL'
                   ? 'bg-[#8B5CF6] text-white border-[#8B5CF6] shadow-[0_0_10px_rgba(139,92,246,0.4)]'
                   : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
               }`}
@@ -4848,9 +4920,9 @@ return (
             </button>
             <button
               type="button"
-              onClick={() => setClaimFilter(claimFilter === 'urgent' ? 'all' : 'urgent')}
+              onClick={() => setClaimFilter(claimFilter === 'D5' ? 'ALL' : 'D5')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                claimFilter === 'urgent'
+                claimFilter === 'D5'
                   ? 'bg-[#EC4899] text-white border-[#EC4899] shadow-[0_0_12px_rgba(236,72,153,0.5)]'
                   : 'bg-[#0B1120] text-[#EC4899] border-[#EC4899]/30 hover:border-[#EC4899]'
               }`}
@@ -4859,9 +4931,9 @@ return (
             </button>
             <button
               type="button"
-              onClick={() => setClaimFilter(claimFilter === 'fuel_only' ? 'all' : 'fuel_only')}
+              onClick={() => setClaimFilter(claimFilter === 'FUEL_ONLY' ? 'ALL' : 'FUEL_ONLY')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                claimFilter === 'fuel_only'
+                claimFilter === 'FUEL_ONLY'
                   ? 'bg-amber-500 text-[#0B1120] border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.5)]'
                   : 'bg-[#0B1120] text-amber-300 border-amber-400/30 hover:border-amber-400'
               }`}
@@ -4870,17 +4942,16 @@ return (
             </button>
           </div>
 
-          {/* 대납 경비 전체 선택 & 일괄 삭제 액션 바 */}
           {claimsWithExpense.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 bg-[#0B1120] px-3 py-1.5 rounded-xl border border-[#EC4899]/35">
               <button
-  type="button"
-  disabled={clearingClaimExpenses}
-  onClick={handleMergeStandaloneAdvancesByDate}
-  className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] border border-[#38BDF8]/40 text-[11px] font-extrabold cursor-pointer transition-all disabled:opacity-50"
->
-  🔄 같은 날짜 일지로 자동 합치기
-</button>
+                type="button"
+                disabled={clearingClaimExpenses}
+                onClick={handleMergeStandaloneAdvancesByDate}
+                className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] border border-[#38BDF8]/40 text-[11px] font-extrabold cursor-pointer transition-all disabled:opacity-50"
+              >
+                🔄 같은 날짜 일지로 자동 합치기
+              </button>
               <label className="flex items-center gap-1.5 text-xs font-bold text-amber-300 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -4908,202 +4979,383 @@ return (
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredClaims.length === 0 ? (
-          <div className="col-span-full text-center py-10 text-slate-500 text-xs">
-            {unpaidRecords.length === 0
-              ? '현재 미입금 내역이 없습니다.'
-              : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
-          </div>
-        ) : (
-filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
-            const isExpSelected = selectedClaimExpenseIds.includes(r.id);
-            const isSeparateAdvanceCard =
-              (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+      {claimGroupByDate ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {groupedByDateList.length === 0 ? (
+            <div className="col-span-full text-center py-10 text-slate-500 text-xs">
+              {unpaidRecords.length === 0
+                ? '현재 미입금 내역이 없습니다.'
+                : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
+            </div>
+          ) : (
+            groupedByDateList.map((grp) => {
+              const dateRecords = grp.items.map((it) => it.record);
+              const totalDayUnpaid = grp.unpaidGross + grp.unpaidExp;
+              const trafficBadge =
+                grp.trafficLevel === 'red'
+                  ? { cls: 'bg-[#EC4899] text-white', label: `🔴 D+${grp.dDays} 경보` }
+                  : grp.trafficLevel === 'yellow'
+                  ? { cls: 'bg-amber-500/20 text-amber-300 border border-amber-400/40', label: `🟡 D+${grp.dDays} 지연` }
+                  : { cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', label: `🟢 D+${grp.dDays}` };
 
-            // 별도 분리된 주유/대납 카드일 경우 메모에서 주유소/상호명 추출
-            const memoClean = String(r.memo || '').replace(/^\[대납주유·분리\]\s*/, '');
-            const memoParts = memoClean.split('·').map((s) => s.trim());
-            const advanceTitle =
-              memoParts.length > 1 && memoParts[memoParts.length - 1]
-                ? memoParts[memoParts.length - 1]
-                : r.destination && r.destination !== '확인필요'
-                ? `${r.departure} → ${r.destination}`
-                : r.departure || '대납 주유비';
-            const advanceRouteSub =
-              memoParts.length > 1 ? memoParts.slice(0, -1).join(' · ') : '';
-
-            const cardBorderClass = isExpSelected
-              ? 'border-[#EC4899] ring-1 ring-[#EC4899]/50'
-              : isSeparateAdvanceCard
-              ? 'border-amber-400/50 hover:border-amber-400'
-              : trafficLevel === 'red'
-              ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
-              : trafficLevel === 'yellow'
-              ? 'border-amber-400/50'
-              : 'border-white/10 hover:border-[#8B5CF6]/50';
-
-            const trafficBadge =
-              trafficLevel === 'red'
-                ? { cls: 'bg-[#EC4899] text-white', label: `🔴 D+${dDays} 경보` }
-                : trafficLevel === 'yellow'
-                ? { cls: 'bg-amber-500/20 text-amber-300 border border-amber-400/40', label: `🟡 D+${dDays} 지연` }
-                : { cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', label: `🟢 D+${dDays}` };
-
-            return (
-              <div
-                key={r.id}
-                className={`bg-[#0B1120] border rounded-xl p-5 flex flex-col justify-between transition-all ${cardBorderClass}`}
-              >
-                <div>
-                  <div className="flex justify-between items-start gap-2 mb-2.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {expAmt > 0 && (
-                        <input
-                          type="checkbox"
-                          checked={isExpSelected}
-                          onChange={() => handleToggleSingleClaimExpense(r.id)}
-                          title="대납 경비 삭제 선택"
-                          className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
-                        />
-                      )}
-                      <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
-                        {trafficBadge.label}
-                      </span>
-                      <span className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold rounded">
-                        {r.platform || '미지정'}
-                      </span>
-                      {isSeparateAdvanceCard && (
-                        <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-extrabold rounded">
-                          ⛽ 대납단독
+              return (
+                <div
+                  key={grp.date}
+                  className="bg-[#0B1120] border border-[#8B5CF6]/45 hover:border-[#38BDF8]/70 rounded-xl p-5 flex flex-col justify-between transition-all shadow-lg"
+                >
+                  <div>
+                    <div className="flex justify-between items-center gap-2 mb-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
+                          {trafficBadge.label}
                         </span>
-                      )}
-                      {r.claimSentAt && (
-                        <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded">
-                          문자발송됨
+                        <span className="px-2 py-0.5 bg-[#38BDF8]/20 text-[#38BDF8] text-[10px] font-extrabold rounded">
+                          총 {grp.items.length}건 통합
                         </span>
-                      )}
+                        {grp.platforms.map((pf) => (
+                          <span
+                            key={pf}
+                            className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#C4B5FD] text-[10px] font-bold rounded"
+                          >
+                            {pf}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="text-xs font-extrabold text-white font-mono">{grp.date}</span>
                     </div>
-                    <span className="text-[10px] text-slate-400 font-mono shrink-0">{r.date}</span>
-                  </div>
 
-                  {/* 운임+주유 합산 카드인데 주유비만 남은 경우에만 경고 표시 */}
-                  {!isSeparateAdvanceCard && isFuelOnlyUnpaid && (
-                    <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5">
-                      <Fuel className="w-3.5 h-3.5 shrink-0" />
-                      ⚠️ 대납(주유/경비) {expAmt.toLocaleString()}원만 미입금
+                    <div className="space-y-2 my-2 max-h-48 overflow-y-auto pr-1">
+                      {grp.items.map(({ record: r, expAmt }, idx) => {
+                        const gAmt = Number(r.grossAmount) || 0;
+                        const isStandaloneExp = gAmt === 0 && expAmt > 0;
+                        return (
+                          <div
+                            key={r.id}
+                            className="p-2.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs space-y-1"
+                          >
+                            {isStandaloneExp ? (
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="text-amber-300 font-bold flex items-center gap-1">
+                                  <Fuel className="w-3.5 h-3.5 shrink-0" />
+                                  {r.departure || '대납 주유비'}
+                                </span>
+                                <span
+                                  className={
+                                    r.isExpensePaid
+                                      ? 'text-emerald-400 line-through font-bold'
+                                      : 'text-amber-300 font-extrabold'
+                                  }
+                                >
+                                  {expAmt.toLocaleString()}원
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex justify-between items-start gap-2">
+                                  <span className="text-white font-bold leading-snug">
+                                    {idx + 1}. {r.departure} → {r.destination}
+                                  </span>
+                                  <span
+                                    className={
+                                      r.isGrossPaid
+                                        ? 'text-emerald-400 line-through shrink-0'
+                                        : 'text-white font-extrabold shrink-0'
+                                    }
+                                  >
+                                    {gAmt.toLocaleString()}원
+                                  </span>
+                                </div>
+                                {expAmt > 0 && (
+                                  <div className="flex justify-between items-center text-[11px] pl-3">
+                                    <span className="text-amber-300">└ ⛽ 대납 주유/경비</span>
+                                    <span
+                                      className={
+                                        r.isExpensePaid
+                                          ? 'text-emerald-400 line-through'
+                                          : 'text-amber-300 font-bold'
+                                      }
+                                    >
+                                      +{expAmt.toLocaleString()}원
+                                    </span>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                            {r.memo && (
+                              <div className="text-[10px] text-slate-400 truncate">📝 {r.memo}</div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  )}
 
-                  {isSeparateAdvanceCard ? (
-                    <>
-                      <div className="font-extrabold text-amber-300 text-sm mb-1 flex items-center gap-1.5">
-                        <Fuel className="w-4 h-4 shrink-0" />
-                        <span>{advanceTitle}</span>
-                      </div>
-                      {advanceRouteSub && (
-                        <div className="text-[11px] text-slate-400 mb-2">
-                          운행구간: {advanceRouteSub}
-                        </div>
-                      )}
-                      <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 flex justify-between items-center">
-                        <span className="text-xs font-bold text-slate-300">대납 청구액</span>
-                        <span className="text-base font-extrabold text-amber-300">
-                          {expAmt.toLocaleString()}원
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5">
-                        <span>{r.departure}</span>
-                        <ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" />
-                        <span>{r.destination}</span>
-                      </div>
-
-                      <div className="text-xs text-slate-400 mt-3 space-y-1">
-                        <div className="flex justify-between">
-                          <span>탁송운임</span>
-                          <span className={r.isGrossPaid ? 'text-emerald-400 line-through' : 'text-white'}>
-                            {r.grossAmount.toLocaleString()}원
+                    <div className="mt-3 pt-2.5 border-t border-white/10 space-y-1 text-xs">
+                      {grp.unpaidGross > 0 && (
+                        <div className="flex justify-between text-slate-300">
+                          <span>미입금 운임 합계</span>
+                          <span className="font-bold text-white">
+                            {grp.unpaidGross.toLocaleString()}원
                           </span>
                         </div>
-                        {expAmt > 0 && (
-                          <div className="flex justify-between">
-                            <span>대납 경비</span>
-                            <span className={r.isExpensePaid ? 'text-emerald-400 line-through' : 'text-amber-300 font-bold'}>
-                              {expAmt.toLocaleString()}원
-                            </span>
-                          </div>
-                        )}
-                        {r.memo && (
-                          <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">
-                            📝 {r.memo}
-                          </div>
-                        )}
+                      )}
+                      {grp.unpaidExp > 0 && (
+                        <div className="flex justify-between text-amber-300">
+                          <span>미입금 대납(주유) 합계</span>
+                          <span className="font-bold">{grp.unpaidExp.toLocaleString()}원</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center pt-1.5 border-t border-white/10">
+                        <span className="font-extrabold text-slate-200">이날 총 미수금</span>
+                        <span className="text-base font-extrabold text-[#38BDF8]">
+                          {totalDayUnpaid.toLocaleString()}원
+                        </span>
                       </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-2.5">
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    {!isSeparateAdvanceCard && (
-                      <button
-                        onClick={() => toggleGrossPaid(r.id)}
-                        className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                          r.isGrossPaid
-                            ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
-                            : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
-                      </button>
-                    )}
-                    {expAmt > 0 && (
-                      <button
-                        onClick={() => toggleExpensePaid(r.id)}
-                        className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                          r.isExpensePaid
-                            ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
-                            : 'border-[#EC4899]/50 text-[#EC4899] hover:bg-[#EC4899]/10'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> 대납 {r.isExpensePaid ? '입금취소' : '입금확인'}
-                      </button>
-                    )}
+                    </div>
                   </div>
 
-                  <div className="flex justify-between items-center mt-1">
-                    <div className="flex gap-1.5">
+                  <div className="mt-4 pt-3 border-t border-white/10 flex flex-col gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.unpaidGross > 0 && (
+                        <button
+                          type="button"
+                          disabled={clearingClaimExpenses}
+                          onClick={() => handleBulkToggleDatePaid(dateRecords, 'GROSS', true)}
+                          className="flex-1 py-2 px-2 rounded-lg border border-[#8B5CF6]/50 text-[#C4B5FD] hover:bg-[#8B5CF6]/15 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 운임 일괄완납
+                        </button>
+                      )}
+                      {grp.unpaidExp > 0 && (
+                        <button
+                          type="button"
+                          disabled={clearingClaimExpenses}
+                          onClick={() => handleBulkToggleDatePaid(dateRecords, 'EXPENSE', true)}
+                          className="flex-1 py-2 px-2 rounded-lg border border-amber-400/50 text-amber-300 hover:bg-amber-500/15 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 대납 일괄완납
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex gap-2">
                       <button
-                        onClick={() => handleOpenEditModal(r)}
-                        className="p-2.5 bg-white/5 hover:bg-white/10 text-slate-300 rounded-lg transition-colors cursor-pointer"
-                        title="수정"
+                        type="button"
+                        disabled={clearingClaimExpenses}
+                        onClick={() => handleBulkToggleDatePaid(dateRecords, 'ALL', true)}
+                        className="flex-1 py-2 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
                       >
-                        <Edit2 className="w-4 h-4" />
+                        <CheckCircle2 className="w-3.5 h-3.5" /> 이날 전체 입금확인
                       </button>
                       <button
-                        onClick={() => handleDeleteSingleRecord(r.id)}
-                        className="p-2.5 bg-white/5 hover:bg-[#EC4899]/20 text-slate-300 hover:text-[#EC4899] rounded-lg transition-colors cursor-pointer"
-                        title="삭제"
+                        type="button"
+                        onClick={() => openGroupedClaimMessageModal(grp.date, dateRecords)}
+                        className="px-3.5 py-2 hp-primary-btn text-xs font-bold rounded-lg cursor-pointer flex items-center gap-1.5 shrink-0"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <MessageSquare className="w-3.5 h-3.5" /> 통합 문자
                       </button>
                     </div>
-                    <button
-                      onClick={() => openClaimMessageModal(r)}
-                      className="px-4 py-2 hp-primary-btn text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-1.5"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />문자 생성
-                    </button>
                   </div>
                 </div>
-              </div>
-            );
-          })
-        )}
-      </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredClaims.length === 0 ? (
+            <div className="col-span-full text-center py-10 text-slate-500 text-xs">
+              {unpaidRecords.length === 0
+                ? '현재 미입금 내역이 없습니다.'
+                : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
+            </div>
+          ) : (
+            filteredClaims.map(({ record: r, dDays, expAmt, isFuelOnlyUnpaid, trafficLevel }) => {
+              const isExpSelected = selectedClaimExpenseIds.includes(r.id);
+              const isSeparateAdvanceCard =
+                (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+
+              const memoClean = String(r.memo || '').replace(/^\[대납주유·분리\]\s*/, '');
+              const memoParts = memoClean.split('·').map((s) => s.trim());
+              const advanceTitle =
+                memoParts.length > 1 && memoParts[memoParts.length - 1]
+                  ? memoParts[memoParts.length - 1]
+                  : r.destination && r.destination !== '확인필요'
+                  ? `${r.departure} → ${r.destination}`
+                  : r.departure || '대납 주유비';
+              const advanceRouteSub =
+                memoParts.length > 1 ? memoParts.slice(0, -1).join(' · ') : '';
+
+              const cardBorderClass = isExpSelected
+                ? 'border-[#EC4899] ring-1 ring-[#EC4899]/50'
+                : isSeparateAdvanceCard
+                ? 'border-amber-400/50 hover:border-amber-400'
+                : trafficLevel === 'red'
+                ? 'border-[#EC4899]/60 shadow-[0_0_15px_rgba(236,72,153,0.12)]'
+                : trafficLevel === 'yellow'
+                ? 'border-amber-400/50'
+                : 'border-white/10 hover:border-[#8B5CF6]/50';
+
+              const trafficBadge =
+                trafficLevel === 'red'
+                  ? { cls: 'bg-[#EC4899] text-white', label: `🔴 D+${dDays} 경보` }
+                  : trafficLevel === 'yellow'
+                  ? { cls: 'bg-amber-500/20 text-amber-300 border border-amber-400/40', label: `🟡 D+${dDays} 지연` }
+                  : { cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', label: `🟢 D+${dDays}` };
+
+              return (
+                <div
+                  key={r.id}
+                  className={`bg-[#0B1120] border rounded-xl p-5 flex flex-col justify-between transition-all ${cardBorderClass}`}
+                >
+                  <div>
+                    <div className="flex justify-between items-start gap-2 mb-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {expAmt > 0 && (
+                          <input
+                            type="checkbox"
+                            checked={isExpSelected}
+                            onChange={() => handleToggleSingleClaimExpense(r.id)}
+                            title="대납 경비 삭제 선택"
+                            className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                          />
+                        )}
+                        <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
+                          {trafficBadge.label}
+                        </span>
+                        <span className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#38BDF8] text-[10px] font-bold rounded">
+                          {r.platform || '미지정'}
+                        </span>
+                        {isSeparateAdvanceCard && (
+                          <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-extrabold rounded">
+                            ⛽ 대납단독
+                          </span>
+                        )}
+                        {r.claimSentAt && (
+                          <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded">
+                            문자발송됨
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-mono shrink-0">{r.date}</span>
+                    </div>
+
+                    {!isSeparateAdvanceCard && isFuelOnlyUnpaid && (
+                      <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5">
+                        <Fuel className="w-3.5 h-3.5 shrink-0" />
+                        ⚠️ 대납(주유/경비) {expAmt.toLocaleString()}원만 미입금
+                      </div>
+                    )}
+
+                    {isSeparateAdvanceCard ? (
+                      <>
+                        <div className="font-extrabold text-amber-300 text-sm mb-1 flex items-center gap-1.5">
+                          <Fuel className="w-4 h-4 shrink-0" />
+                          <span>{advanceTitle}</span>
+                        </div>
+                        {advanceRouteSub && (
+                          <div className="text-[11px] text-slate-400 mb-2">
+                            운행구간: {advanceRouteSub}
+                          </div>
+                        )}
+                        <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 flex justify-between items-center">
+                          <span className="text-xs font-bold text-slate-300">대납 청구액</span>
+                          <span className="text-base font-extrabold text-amber-300">
+                            {expAmt.toLocaleString()}원
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="font-bold text-white text-sm mb-1 flex items-center gap-1.5">
+                          <span>{r.departure}</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-[#8B5CF6]" />
+                          <span>{r.destination}</span>
+                        </div>
+
+                        <div className="text-xs text-slate-400 mt-3 space-y-1">
+                          <div className="flex justify-between">
+                            <span>탁송운임</span>
+                            <span className={r.isGrossPaid ? 'text-emerald-400 line-through' : 'text-white'}>
+                              {r.grossAmount.toLocaleString()}원
+                            </span>
+                          </div>
+                          {expAmt > 0 && (
+                            <div className="flex justify-between">
+                              <span>대납 경비</span>
+                              <span className={r.isExpensePaid ? 'text-emerald-400 line-through' : 'text-amber-300 font-bold'}>
+                                {expAmt.toLocaleString()}원
+                              </span>
+                            </div>
+                          )}
+                          {r.memo && (
+                            <div className="text-[11px] text-slate-400 pt-1.5 border-t border-white/5">
+                              📝 {r.memo}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      {!isSeparateAdvanceCard && (
+                        <button
+                          onClick={() => toggleGrossPaid(r.id)}
+                          className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                            r.isGrossPaid
+                              ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
+                              : 'border-[#8B5CF6]/50 text-[#8B5CF6] hover:bg-[#8B5CF6]/10'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 운임 {r.isGrossPaid ? '입금취소' : '입금확인'}
+                        </button>
+                      )}
+                      {expAmt > 0 && (
+                        <button
+                          onClick={() => toggleExpensePaid(r.id)}
+                          className={`w-full sm:flex-1 py-2 rounded-lg border text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                            r.isExpensePaid
+                              ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400'
+                              : 'border-[#EC4899]/50 text-[#EC4899] hover:bg-[#EC4899]/10'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 대납 {r.isExpensePaid ? '입금취소' : '입금확인'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex justify-between items-center mt-1">
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => handleOpenEditModal(r)}
+                          className="p-2.5 bg-white/5 hover:bg-white/10 text-slate-300 rounded-lg transition-colors cursor-pointer"
+                          title="수정"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSingleRecord(r.id)}
+                          className="p-2.5 bg-white/5 hover:bg-[#EC4899]/20 text-slate-300 hover:text-[#EC4899] rounded-lg transition-colors cursor-pointer"
+                          title="삭제"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        onClick={() => openClaimMessageModal(r)}
+                        className="px-4 py-2 hp-primary-btn text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-1.5"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />문자 생성
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
     </div>
   );
 })()}
