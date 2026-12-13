@@ -758,6 +758,120 @@ const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 
 const [claimFilter, setClaimFilter] = useState<'ALL' | 'D5' | 'FUEL_ONLY'>('ALL');
 const [claimMonthFilter, setClaimMonthFilter] = useState<string>('ALL');
+const [claimGroupByDate, setClaimGroupByDate] = useState<boolean>(true);
+
+const handleBulkToggleDatePaid = async (
+  dateRecords: typeof records,
+  targetType: 'GROSS' | 'EXPENSE' | 'ALL',
+  markAsPaid: boolean
+) => {
+  if (clearingClaimExpenses || dateRecords.length === 0) return;
+  setClearingClaimExpenses(true);
+  try {
+    const todayStr = getTodayKST();
+    for (const r of dateRecords) {
+      const expAmt = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+      const nextGrossPaid =
+        targetType === 'GROSS' || targetType === 'ALL' ? markAsPaid : r.isGrossPaid;
+      const nextExpPaid =
+        (targetType === 'EXPENSE' || targetType === 'ALL') && expAmt > 0
+          ? markAsPaid
+          : r.isExpensePaid;
+
+      const payload: any = {
+        is_gross_paid: nextGrossPaid,
+        is_expense_paid: nextExpPaid,
+      };
+      if (markAsPaid) payload.paid_at = todayStr;
+
+      let { error } = await supabase
+        .from('driving_records')
+        .update(payload)
+        .eq('id', r.id);
+
+      if (error && error.message.includes('paid_at')) {
+        const { paid_at, ...fb } = payload;
+        const retry = await supabase.from('driving_records').update(fb).eq('id', r.id);
+        error = retry.error;
+      }
+      if (error) {
+        alert(`일괄 입금 처리 중 오류: ${error.message}`);
+        return;
+      }
+    }
+
+    const idSet = new globalThis.Set(dateRecords.map((r) => r.id));
+    setRecords((prev) =>
+      prev.map((r) => {
+        if (!idSet.has(r.id)) return r;
+        const expAmt = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+        return {
+          ...r,
+          isGrossPaid:
+            targetType === 'GROSS' || targetType === 'ALL' ? markAsPaid : r.isGrossPaid,
+          isExpensePaid:
+            (targetType === 'EXPENSE' || targetType === 'ALL') && expAmt > 0
+              ? markAsPaid
+              : r.isExpensePaid,
+        };
+      })
+    );
+  } finally {
+    setClearingClaimExpenses(false);
+  }
+};
+
+const openGroupedClaimMessageModal = (dateStr: string, dateRecords: typeof records) => {
+  const unpaidGrossList = dateRecords.filter(
+    (r) => !r.isGrossPaid && (Number(r.grossAmount) || 0) > 0
+  );
+  const unpaidExpList = dateRecords.filter(
+    (r) =>
+      !r.isExpensePaid &&
+      ((Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0)) > 0
+  );
+
+  const grossSum = unpaidGrossList.reduce((s, r) => s + (Number(r.grossAmount) || 0), 0);
+  const expSum = unpaidExpList.reduce(
+    (s, r) => s + (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0),
+    0
+  );
+  const totalSum = grossSum + expSum;
+
+  const lines: string[] = [
+    `안녕하세요, 탁송 정산 내역 안내드립니다.`,
+    `■ 운행일자: ${dateStr} (총 ${dateRecords.length}건)`,
+  ];
+
+  dateRecords.forEach((r, idx) => {
+    const g = Number(r.grossAmount) || 0;
+    const e = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+    if (g > 0) {
+      lines.push(
+        `${idx + 1}. ${r.departure} → ${r.destination} : 운임 ${g.toLocaleString()}원${
+          r.isGrossPaid ? ' (입금완료)' : ''
+        }`
+      );
+    }
+    if (e > 0) {
+      lines.push(
+        `   └ 대납 주유/경비 : ${e.toLocaleString()}원${r.isExpensePaid ? ' (입금완료)' : ''}`
+      );
+    }
+  });
+
+  lines.push(`--------------------------`);
+  if (grossSum > 0) lines.push(`• 미입금 운임 합계: ${grossSum.toLocaleString()}원`);
+  if (expSum > 0) lines.push(`• 미입금 대납 합계: ${expSum.toLocaleString()}원`);
+  lines.push(`■ 총 청구 합계: ${totalSum.toLocaleString()}원`);
+  lines.push(`확인 후 입금 부탁드립니다. 감사합니다!`);
+
+  const msgText = lines.join('\n');
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    navigator.clipboard.writeText(msgText).catch(() => {});
+  }
+  alert(`📋 [${dateStr}] 통합 청구 문자가 클립보드에 복사되었습니다!\n\n${msgText}`);
+};
 
 const [selectedClaimExpenseIds, setSelectedClaimExpenseIds] = useState<string[]>([]);
 const [clearingClaimExpenses, setClearingClaimExpenses] = useState(false);
