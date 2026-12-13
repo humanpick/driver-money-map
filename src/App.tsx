@@ -3738,8 +3738,6 @@ className="w-full mb-2.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#38BDF8]/
 {session?.user?.id && (
 
 
-)}
-
 
 
 {uncertainFields.length > 0 && (
