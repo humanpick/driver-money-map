@@ -248,6 +248,34 @@ const getSkipReason = (desc: string, amount: number): string => {
   if (s === '출금' || s.includes('계좌출금')) return '본인 계좌 이체(경비 아님)';
   return '자동 제외 대상';
 };
+
+// 주유·톨비 등 업체 대납 청구 대상 영수증 판별
+const isReimbursableReceipt = (merchant: string, category: string): boolean => {
+  const text = `${merchant || ''} ${category || ''}`;
+  return /주유|충전|LPG|가스|에쓰오일|S-OIL|SK에너지|GS칼텍스|현대오일뱅크|톨|하이패스|통행료|대납/.test(
+    text
+  );
+};
+
+// 영수증 날짜 기준 최적 운행 건 ID 탐색 (1순위: 당일, 2순위: 전날 새벽/야간 주유 대응)
+const findBestMatchRecordId = (
+  receiptDate: string,
+  candidates: Array<{ id: string; date: string }>
+): string => {
+  if (!candidates || candidates.length === 0) return '';
+  const exactDay = candidates.filter((r) => String(r.date || '') === String(receiptDate || ''));
+  if (exactDay.length > 0) return exactDay[exactDay.length - 1].id;
+
+  const d = new Date(`${receiptDate}T00:00:00+09:00`);
+  if (!isNaN(d.getTime())) {
+    d.setDate(d.getDate() - 1);
+    const prevDate = d.toISOString().slice(0, 10);
+    const prevDay = candidates.filter((r) => String(r.date || '') === prevDate);
+    if (prevDay.length > 0) return prevDay[prevDay.length - 1].id;
+  }
+  return '';
+};
+
 const loadXlsxLibrary = (): Promise<any> => {
   return new Promise((resolve, reject) => {
     const win = window as any;
@@ -277,14 +305,14 @@ const prepareExcelSlices = async (
   if (!firstSheetName) throw new Error('엑셀 시트가 비어 있습니다.');
 
   const sheet = workbook.Sheets[firstSheetName];
-const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
+  const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
   const rows = rawRows.filter((r) => Array.isArray(r) && r.some((cell) => String(cell || '').trim() !== ''));
   if (rows.length === 0) throw new Error('엑셀에 데이터가 없습니다.');
 
   const headerRow = rows[0];
   let dataRows = rows.slice(1);
 
-// 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
+  // 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
   const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
   const noteColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '비고');
   if (typeColIdx !== -1) {
@@ -354,6 +382,7 @@ const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false
   }
   return slices;
 };
+
 const prepareUniversalSlices = (
   file: File,
   maxWidth = 1280,
@@ -1122,8 +1151,13 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 2) 영수증·카드 경비 수집
+            // 2) 영수증·카드 경비 수집 (주유·톨비는 자동으로 대납 청구 + 당일/전날 운행 건 연결)
             const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
+            const recordCandidates = [
+              ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
+              ...collectedDispatches.map((c) => ({ id: c.tempId, date: c.date })),
+            ];
+
             rawExpenses.forEach((raw: any, idx: number) => {
               const date =
                 typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
@@ -1161,6 +1195,14 @@ export default function UniversalSmartUpload({
                 : [];
               if (amt <= 0 && !uncertainFields.includes('amount')) uncertainFields.push('amount');
 
+              const autoReimbursable = isReimbursableReceipt(merchant, category);
+              const autoLinkedId = autoReimbursable
+                ? findBestMatchRecordId(date, recordCandidates)
+                : '';
+              const isFuel = /주유|충전|LPG|가스|에쓰오일|S-OIL|SK에너지|GS칼텍스|현대오일뱅크/.test(
+                `${merchant} ${category}`
+              );
+
               collectedExpenses.push({
                 tempId: `uni_exp_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                 selected: !existsInDb,
@@ -1174,9 +1216,9 @@ export default function UniversalSmartUpload({
                 merchant,
                 evidenceType,
                 taxHint: String(raw.taxHint || '').trim(),
-                costType: 'SELF',
-                advanceKind: merchant.includes('주유') || merchant.includes('충전') ? 'FUEL' : 'EXTRA',
-                linkedRecordId: '',
+                costType: autoReimbursable && autoLinkedId ? 'ADVANCE' : 'SELF',
+                advanceKind: isFuel ? 'FUEL' : 'EXTRA',
+                linkedRecordId: autoLinkedId,
                 count: 1,
                 uncertainFields,
               });
@@ -1320,10 +1362,8 @@ export default function UniversalSmartUpload({
 
   const updateExpense = (tempId: string, patch: Partial<DraftExpense>) => {
     if (groupDeductions && tempId.startsWith('grp_')) {
-      // 월별 합산 그룹 편집 시 건별 보기 전환 후 반영 방지용: 해당 그룹 원천 항목들의 선택 여부/카테고리 동기화
       const grp = displayedExpenses.find((e) => e.tempId === tempId);
       if (!grp) return;
-      const ym = grp.date.slice(0, 7);
       setExpenses((prev) =>
         prev.map((item) => {
           if (item.source !== 'DEDUCTION') return item;
@@ -1343,6 +1383,14 @@ export default function UniversalSmartUpload({
       prev.map((item) => {
         if (item.tempId !== tempId) return item;
         const next = { ...item, ...patch };
+        // 대납 청구로 수동 전환 시 아직 연결된 운행 건이 없으면 당일/전날 운행 건 자동 선택
+        if (patch.costType === 'ADVANCE' && !next.linkedRecordId) {
+          const candidates = [
+            ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
+            ...dispatches.filter((d) => d.selected).map((d) => ({ id: d.tempId, date: d.date })),
+          ];
+          next.linkedRecordId = findBestMatchRecordId(next.date, candidates);
+        }
         const keys = Object.keys(patch);
         next.uncertainFields = item.uncertainFields.filter((f) => !keys.includes(f));
         return next;
@@ -1536,7 +1584,7 @@ export default function UniversalSmartUpload({
 
       // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비 업데이트
       for (const [recId, adv] of advanceByRecordId.entries()) {
-        if (tempIdToRealId.has(recId)) continue; // 신규 운행 건은 STEP 1에서 이미 합산됨
+        if (tempIdToRealId.has(recId)) continue;
         const orig = existingRecords.find((r) => r.id === recId);
         if (!orig) continue;
         const nextFuel = orig.fuelAmount + adv.fuel;
@@ -1640,7 +1688,6 @@ export default function UniversalSmartUpload({
         }
         if (!error) {
           settledCount++;
-          // 신규 추가 목록에 있으면 그 객체도 즉시 완납 상태로 반영
           const addedIdx = addedRecords.findIndex((r) => r.id === realId);
           if (addedIdx !== -1) {
             addedRecords[addedIdx] = {
