@@ -563,6 +563,7 @@ export default function UniversalSmartUpload({
   const [dispatches, setDispatches] = useState<DraftDispatch[]>([]);
   const [expenses, setExpenses] = useState<DraftExpense[]>([]);
   const [groupDeductions, setGroupDeductions] = useState(true);
+  const [bulkCategory, setBulkCategory] = useState<string>('주유·톨비(자비)');
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
@@ -719,7 +720,7 @@ export default function UniversalSmartUpload({
       let bestType: DraftDeposit['matchType'] = 'UNMATCHED';
       let bestKeysToConsume: string[] = [];
 
-      // 1) 단건(1:1) 정밀 매칭: 합산(정액 / 3.3%+대납) → 운임 단독 → 대납 단독 → 3.3% → 순수익 → 소액차액(±1,000원)
+      // 1) 단건(1:1) 정밀 매칭
       for (const r of vRecords) {
         const days = diffDays(dep.date, r.date);
         if (days < -1 || days > 60) continue;
@@ -996,6 +997,81 @@ export default function UniversalSmartUpload({
     return [...receipts, ...Array.from(groupedMap.values())];
   }, [expenses, groupDeductions]);
 
+  // --- 경비 일괄 선택 및 일괄 변경 핸들러 ---
+  const allExpensesSelected =
+    displayedExpenses.length > 0 && displayedExpenses.every((e) => e.selected);
+  const selectedExpenseCount = displayedExpenses.filter((e) => e.selected).length;
+
+  const handleToggleAllExpenses = (checked: boolean) => {
+    setExpenses((prev) => prev.map((item) => ({ ...item, selected: checked })));
+  };
+
+  const handleBulkApplyExpenseCategory = () => {
+    if (selectedExpenseCount === 0) {
+      alert('먼저 변경할 경비 항목을 1개 이상 선택해 주세요.');
+      return;
+    }
+    const isFuelCat = bulkCategory === '주유·톨비(자비)';
+    setExpenses((prev) =>
+      prev.map((item) => {
+        if (!item.selected) return item;
+        return {
+          ...item,
+          category: bulkCategory,
+          ...(isFuelCat ? { advanceKind: 'FUEL' } : {}),
+        };
+      })
+    );
+  };
+
+  const handleBulkApplyExpenseCostType = (nextCostType: 'SELF' | 'ADVANCE') => {
+    if (selectedExpenseCount === 0) {
+      alert('먼저 변경할 경비 항목을 1개 이상 선택해 주세요.');
+      return;
+    }
+    const candidates = [
+      ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
+      ...dispatches.filter((d) => d.selected).map((d) => ({ id: d.tempId, date: d.date })),
+    ];
+    setExpenses((prev) =>
+      prev.map((item) => {
+        if (!item.selected || item.source !== 'RECEIPT') return item;
+        if (nextCostType === 'SELF') {
+          return { ...item, costType: 'SELF', linkedRecordId: '' };
+        }
+        const linked = item.linkedRecordId || findBestMatchRecordId(item.date, candidates);
+        return { ...item, costType: 'ADVANCE', linkedRecordId: linked };
+      })
+    );
+  };
+
+  // --- 입금 매칭 일괄 선택 / 해제 핸들러 ---
+  const matchedDepositsList = deposits.filter((d) => d.targets.length > 0);
+  const allMatchedDepositsSelected =
+    matchedDepositsList.length > 0 && matchedDepositsList.every((d) => d.selected);
+
+  const handleToggleAllMatchedDeposits = (checked: boolean) => {
+    setDeposits((prev) =>
+      prev.map((d) => (d.targets.length > 0 ? { ...d, selected: checked } : d))
+    );
+  };
+
+  const handleClearSelectedDepositTargets = () => {
+    setDeposits((prev) =>
+      prev.map((d) => {
+        if (!d.selected) return d;
+        return {
+          ...d,
+          selected: false,
+          targets: [],
+          matchBadge: '미매칭 (직접 선택)',
+          matchType: 'UNMATCHED',
+          manualOverride: true,
+        };
+      })
+    );
+  };
+
   const handleRecomputeMatches = () => {
     const vRecs = buildVirtualRecords(dispatches, expenses);
     setDeposits((prev) => matchDepositsEngine(prev, vRecs));
@@ -1090,7 +1166,6 @@ export default function UniversalSmartUpload({
               const depKey = normPlace(dep);
               const dstKey = normPlace(dst);
 
-              // 긴 스크롤 겹침 영역 완전 중복 스킵
               const isSliceDup =
                 slices.length > 1 &&
                 collectedDispatches.some(
@@ -1151,7 +1226,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 2) 영수증·카드 경비 수집 (주유·톨비는 자동으로 대납 청구 + 당일/전날 운행 건 연결)
+            // 2) 영수증·카드 경비 수집
             const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
             const recordCandidates = [
               ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
@@ -1321,7 +1396,6 @@ export default function UniversalSmartUpload({
         return;
       }
 
-      // 1단계 일지 + 2단계 경비 기준으로 3단계 입금 자동 매칭 실행
       const vRecs = buildVirtualRecords(collectedDispatches, collectedExpenses);
       const matchedDeposits = matchDepositsEngine(collectedDeposits, vRecs);
 
@@ -1383,7 +1457,6 @@ export default function UniversalSmartUpload({
       prev.map((item) => {
         if (item.tempId !== tempId) return item;
         const next = { ...item, ...patch };
-        // 대납 청구로 수동 전환 시 아직 연결된 운행 건이 없으면 당일/전날 운행 건 자동 선택
         if (patch.costType === 'ADVANCE' && !next.linkedRecordId) {
           const candidates = [
             ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
@@ -1497,7 +1570,7 @@ export default function UniversalSmartUpload({
         advanceByRecordId.set(e.linkedRecordId, prev);
       });
 
-      // STEP 1: 신규 운행 일지 DB 저장 (현금 완납 & 대납 경비 합산 반영)
+      // STEP 1: 신규 운행 일지 DB 저장
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1526,7 +1599,7 @@ export default function UniversalSmartUpload({
             is_expense_paid: false,
             net_amount: net,
             total_claim_amount: claimTotal,
-            payment_method: d.isCashPaid ? '현금' : '현금',
+            payment_method: '현금',
             platform: d.platform,
             memo: d.memo.trim(),
             ...(d.isCashPaid ? { paid_at: d.date || getTodayKST() } : {}),
@@ -1654,7 +1727,7 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 3: 입금 매칭 결과 DB 완납 업데이트 (기존 DB + 방금 생성된 신규 ID 모두 지원)
+      // STEP 3: 입금 매칭 결과 DB 완납 업데이트
       const settleByRealId = new Map<
         string,
         { isGrossPaid?: boolean; isExpensePaid?: boolean; paidAt: string }
@@ -1966,6 +2039,65 @@ export default function UniversalSmartUpload({
             {/* ================= TAB 2: 경비 · 공제 ================= */}
             {activeTab === 'expenses' && (
               <>
+                {displayedExpenses.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#EC4899]/35 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
+                    {/* 좌측: 모두 선택 / 해제 */}
+                    <label className="flex items-center gap-2 font-extrabold text-white cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={allExpensesSelected}
+                        onChange={(e) => handleToggleAllExpenses(e.target.checked)}
+                        className="w-4 h-4 rounded text-[#EC4899] cursor-pointer"
+                      />
+                      <span>
+                        모두 선택 ({selectedExpenseCount}/{displayedExpenses.length})
+                      </span>
+                    </label>
+
+                    {/* 우측: 선택 항목 일괄 경비종류 변경 & 구분 일괄 변경 */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={bulkCategory}
+                        onChange={(e) => setBulkCategory(e.target.value)}
+                        className="px-2 py-1 rounded-lg text-[11px] font-bold"
+                        title="선택된 항목에 일괄 적용할 경비 종류"
+                      >
+                        {TAX_CATEGORIES.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleBulkApplyExpenseCategory}
+                        className="px-2.5 py-1 rounded-lg bg-[#EC4899] hover:bg-[#DB2777] text-white text-[11px] font-extrabold cursor-pointer transition-all"
+                      >
+                        종류 일괄변경
+                      </button>
+
+                      {expenses.some((e) => e.source === 'RECEIPT') && (
+                        <div className="flex items-center gap-1 pl-1 border-l border-white/15">
+                          <button
+                            type="button"
+                            onClick={() => handleBulkApplyExpenseCostType('SELF')}
+                            className="px-2 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] text-[11px] font-bold cursor-pointer"
+                          >
+                            일괄 내경비
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleBulkApplyExpenseCostType('ADVANCE')}
+                            className="px-2 py-1 rounded-lg bg-[#8B5CF6]/25 hover:bg-[#8B5CF6]/35 text-[#C4B5FD] text-[11px] font-bold cursor-pointer"
+                          >
+                            일괄 대납청구
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {expenses.some((e) => e.source === 'DEDUCTION') && (
                   <div className="flex items-center justify-between bg-[#0B1120] border border-white/10 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
                     <span className="text-slate-300">마일리지 공제(산재·고용·원천징수) 표시:</span>
@@ -2175,18 +2307,44 @@ export default function UniversalSmartUpload({
             {/* ================= TAB 3: 고도화 입금 매칭 ================= */}
             {activeTab === 'deposits' && (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-white/10 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
-                  <span className="text-slate-300">
-                    미수금 티켓 <strong className="text-white">{unpaidTicketOptions.length}개</strong> 대상
-                    (합산·단독·3.3%·소액차액·1:N 묶음 자동매칭)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleRecomputeMatches}
-                    className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3"/> 매칭 다시 계산
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {matchedDepositsList.length > 0 && (
+                      <label className="flex items-center gap-2 font-extrabold text-white cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={allMatchedDepositsSelected}
+                          onChange={(e) => handleToggleAllMatchedDeposits(e.target.checked)}
+                          className="w-4 h-4 rounded text-[#38BDF8] cursor-pointer"
+                        />
+                        <span>
+                          매칭건 모두 선택 ({selectedDeposits.length}/{matchedDepositsList.length})
+                        </span>
+                      </label>
+                    )}
+                    <span className="text-slate-300">
+                      미수금 티켓 <strong className="text-white">{unpaidTicketOptions.length}개</strong> 대상
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {selectedDeposits.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedDepositTargets}
+                        className="px-2.5 py-1 rounded-lg bg-[#EC4899]/20 hover:bg-[#EC4899]/30 text-[#F472B6] font-bold cursor-pointer"
+                      >
+                        선택 매칭 일괄해제
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleRecomputeMatches}
+                      className="px-2.5 py-1 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#38BDF8] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3"/> 매칭 다시 계산
+                    </button>
+                  </div>
                 </div>
 
                 <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
