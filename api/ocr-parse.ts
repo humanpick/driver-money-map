@@ -128,10 +128,11 @@ function normalizeDispatchItem(raw: any, todayKST: string) {
     platform === '기타어플' && Number.isFinite(feeRateNum) && feeRateNum >= 0 && feeRateNum <= 50
       ? feeRateNum
       : 20;
+
+  // '완후'가 포함된 콜은 실제 마일리지/통장 입금이 확인되기 전까지 절대 입금 완료 처리하지 않음
+  const hasWanhu = /완후/.test(`${memo} ${departure} ${destination} ${String(raw?.memo || '')}`);
   const isCashPaid =
-    Boolean(raw?.isCashPaid) || /\[현금\]|현금결제|현장현금|현금수령/.test(memo);
-    - 주의: 콜 내역이나 메모에 '완후'(완료 후불)라는 단어가 포함되어 있더라도 실제 입금 여부는 마일리지/계좌 내역으로 별도 확인해야 하므로 절대 isCashPaid를 true로 설정하지 말고 반드시 false로 반환할 것. (오직 '현금수령', '현금완납', '현불' 등 현장에서 직접 현금을 받은 경우에만 true)
-  
+    !hasWanhu && (Boolean(raw?.isCashPaid) || /\[현금\]|현금결제|현장현금|현금수령|현불/.test(memo));
 
   const uncertainSet = new Set<string>(
     Array.isArray(raw?.uncertainFields) ? raw.uncertainFields.map(String) : []
@@ -232,15 +233,17 @@ function buildDispatchRules(todayKST: string): string {
 [한국 탁송/대리 앱 배차·운행 내역 규칙]
 오늘 날짜(KST)는 ${todayKST}이다.
 1. 플랫폼 (최우선 판별 순서):
-   - 화면 전체에 "오픈마일", "헤이딜러", "현대인증중고"(또는 "현대 인증중고") 오더/문구가 1건이라도 포함되어 있으면 반드시 "오픈마일" 내역서다. 해당 화면의 모든 행을 "오픈마일"로 통일해라(절대 "아이콘"으로 분류하지 말 것).
-   - "I-Driver"/노란 배차팝업/상단 노란 "정산"+"운행내역" → "아이콘"
-   - "상황실/이용개시번호/적요" 또는 연두색 "과거오더" → "로지"
-   - 그 외 "카카오T" | "티맵" | "기타어플".
+  - 화면 전체에 "오픈마일", "헤이딜러", "현대인증중고"(또는 "현대 인증중고") 오더/문구가 1건이라도 포함되어 있으면 반드시 "오픈마일" 내역서다. 해당 화면의 모든 행을 "오픈마일"로 통일해라(절대 "아이콘"으로 분류하지 말 것).
+  - "I-Driver"/노란 배차팝업/상단 노란 "정산"+"운행내역" → "아이콘"
+  - "상황실/이용개시번호/적요" 또는 연두색 "과거오더" → "로지"
+  - 그 외 "카카오T" | "티맵" | "기타어플".
 2. 날짜: 상단 조회 기간 연도를 MM-DD/MM/DD와 결합해 "YYYY-MM-DD". 없으면 올해(${todayKST.slice(0, 4)}).
 3. 시각: 로지 과거오더 "배차"→startTime, "완료"→endTime. 아이콘 일자 아랫줄→startTime. 상태바 시계 금지.
 4. 요금(grossAmount): 로지 과거오더("150-", "140-") 및 아이콘 운행내역("140", "195")는 천원 단위이므로 반드시 1,000을 곱해 원 단위 정수로 반환. 로지 상세의 "입금액(20%)"은 grossAmount로 쓰지 말 것.
 5. 출발지/도착지: "탁/", "완후)", "++톨포]", "●홈서비스/톨포)" 등 업무 태그 제거 후 핵심 지역명만 추출. 말줄임("...")으로 안 보이면 ""로 두고 uncertainFields에 추가.
-6. 메모 & 현금여부: 로지 적요가 "현금"이면 memo 앞에 "[현금]"을 붙이고 isCashPaid: true. 후불이면 "[후완]" 등 표기, isCashPaid: false.
+6. 메모 & 현금여부:
+  - 로지 적요가 "현금"이거나 '현금수령', '현금완납', '현불' 등 현장에서 직접 현금을 받은 경우에만 memo 앞에 "[현금]"을 붙이고 isCashPaid: true.
+  - 주의: 콜 내역이나 메모에 '완후'(완료 후불)라는 단어가 포함되어 있더라도 실제 입금 여부는 마일리지/계좌 내역으로 별도 확인해야 하므로 절대 isCashPaid를 true로 설정하지 말고 반드시 false로 반환할 것.
 `.trim();
 }
 
