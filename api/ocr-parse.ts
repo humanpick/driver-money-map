@@ -130,6 +130,8 @@ function normalizeDispatchItem(raw: any, todayKST: string) {
       : 20;
   const isCashPaid =
     Boolean(raw?.isCashPaid) || /\[현금\]|현금결제|현장현금|현금수령/.test(memo);
+    - 주의: 콜 내역이나 메모에 '완후'(완료 후불)라는 단어가 포함되어 있더라도 실제 입금 여부는 마일리지/계좌 내역으로 별도 확인해야 하므로 절대 isCashPaid를 true로 설정하지 말고 반드시 false로 반환할 것. (오직 '현금수령', '현금완납', '현불' 등 현장에서 직접 현금을 받은 경우에만 true)
+  
 
   const uncertainSet = new Set<string>(
     Array.isArray(raw?.uncertainFields) ? raw.uncertainFields.map(String) : []
