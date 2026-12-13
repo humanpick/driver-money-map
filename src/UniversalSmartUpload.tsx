@@ -1793,17 +1793,31 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // 2단계 대납 경비 + 3단계 즉석 추가 주유/대납비를 운행 ID별로 합산
-      const advanceByRecordId = new Map<string, { fuel: number; extra: number }>();
+// 2단계 대납 경비 + 3단계 즉석 추가 주유/대납비를 운행 ID별로 합산 (카드 결제 여부 함께 추적)
+      const advanceByRecordId = new Map<
+        string,
+        { fuel: number; extra: number; isCardPayment: boolean }
+      >();
       selectedAdvanceExpenses.forEach((e) => {
-        const prev = advanceByRecordId.get(e.linkedRecordId) || { fuel: 0, extra: 0 };
+        const prev = advanceByRecordId.get(e.linkedRecordId) || {
+          fuel: 0,
+          extra: 0,
+          isCardPayment: false,
+        };
         const amt = toNumber(e.amount);
         if (e.advanceKind === 'FUEL') prev.fuel += amt;
         else prev.extra += amt;
+        if (e.evidenceType === '신용카드' || e.evidenceType === '체크카드' || e.evidenceType.includes('카드')) {
+          prev.isCardPayment = true;
+        }
         advanceByRecordId.set(e.linkedRecordId, prev);
       });
       quickAdvances.forEach((qa) => {
-        const prev = advanceByRecordId.get(qa.recordId) || { fuel: 0, extra: 0 };
+        const prev = advanceByRecordId.get(qa.recordId) || {
+          fuel: 0,
+          extra: 0,
+          isCardPayment: false,
+        };
         if (qa.kind === 'FUEL') prev.fuel += qa.amount;
         else prev.extra += qa.amount;
         advanceByRecordId.set(qa.recordId, prev);
@@ -1817,9 +1831,14 @@ export default function UniversalSmartUpload({
 
           const gross = toNumber(d.grossAmount);
           const feeRate = d.platform === '기타어플' ? toNumber(d.feeRate) : 20;
-          const adv = advanceByRecordId.get(d.tempId) || { fuel: 0, extra: 0 };
+          const adv = advanceByRecordId.get(d.tempId) || {
+            fuel: 0,
+            extra: 0,
+            isCardPayment: false,
+          };
           const net = Math.round(gross - gross * (feeRate / 100));
           const claimTotal = Math.round(gross + adv.fuel + adv.extra);
+          const resolvedPaymentMethod: '현금' | '카드' = adv.isCardPayment ? '카드' : '현금';
 
           return {
             id: realId,
@@ -1838,7 +1857,7 @@ export default function UniversalSmartUpload({
             is_expense_paid: false,
             net_amount: net,
             total_claim_amount: claimTotal,
-            payment_method: '현금',
+            payment_method: resolvedPaymentMethod,
             platform: d.platform,
             memo: d.memo.trim(),
             ...(d.isCashPaid ? { paid_at: d.date || getTodayKST() } : {}),
@@ -1886,7 +1905,7 @@ export default function UniversalSmartUpload({
             isExpensePaid: false,
             netAmount: p.net_amount,
             totalClaimAmount: p.total_claim_amount,
-            paymentMethod: '현금',
+            paymentMethod: p.payment_method || '현금',
             platform: p.platform,
             memo: p.memo,
             paidAt: p.paid_at,
@@ -1894,7 +1913,7 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비(2단계 + 3단계 즉석 추가분) 업데이트
+      // STEP 2-A: 기존 DB 운행 건에 연결된 대납 경비 업데이트 (카드 결제 대납 시 결제수단도 '카드'로 자동 반영)
       for (const [recId, adv] of advanceByRecordId.entries()) {
         if (tempIdToRealId.has(recId)) continue;
         const orig = existingRecords.find((r) => r.id === recId);
@@ -1903,14 +1922,29 @@ export default function UniversalSmartUpload({
         const nextExtra = orig.extraExpenseAmount + adv.extra;
         const nextClaim = orig.grossAmount + nextFuel + nextExtra;
 
-        const { error } = await supabase
+        const updatePayload: any = {
+          fuel_amount: nextFuel,
+          extra_expense_amount: nextExtra,
+          total_claim_amount: nextClaim,
+        };
+        if (adv.isCardPayment) {
+          updatePayload.payment_method = '카드';
+        }
+
+        let { error } = await supabase
           .from('driving_records')
-          .update({
-            fuel_amount: nextFuel,
-            extra_expense_amount: nextExtra,
-            total_claim_amount: nextClaim,
-          })
+          .update(updatePayload)
           .eq('id', recId);
+
+        if (error && error.message.includes('payment_method')) {
+          const { payment_method, ...fbPayload } = updatePayload;
+          const retry = await supabase
+            .from('driving_records')
+            .update(fbPayload)
+            .eq('id', recId);
+          error = retry.error;
+        }
+
         if (error) {
           alert(`기존 운행 건 대납 경비 합산 실패: ${error.message}`);
           return;
