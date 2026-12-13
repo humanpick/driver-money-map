@@ -174,6 +174,9 @@ const PLATFORMS = ['로지', '아이콘', '오픈마일', '카카오T', '티맵'
 const EXPENSE_PLATFORMS = ['공통', ...PLATFORMS];
 const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세금계산서', '계좌이체', '현금'];
 
+const CANCELLED_EXPENSE_PATTERN =
+  /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
+
 const TAX_CATEGORIES = [
   { value: '대중교통', label: '대중교통 (KTX·버스·지하철·택시)' },
   { value: '숙박비', label: '숙박비 (출장 모텔·호텔)' },
@@ -249,7 +252,6 @@ const getSkipReason = (desc: string, amount: number): string => {
   return '자동 제외 대상';
 };
 
-// 주유·톨비 등 업체 대납 청구 대상 영수증 판별
 const isReimbursableReceipt = (merchant: string, category: string): boolean => {
   const text = `${merchant || ''} ${category || ''}`;
   return /주유|충전|LPG|가스|에쓰오일|S-OIL|SK에너지|GS칼텍스|현대오일뱅크|톨|하이패스|통행료|대납/.test(
@@ -257,7 +259,6 @@ const isReimbursableReceipt = (merchant: string, category: string): boolean => {
   );
 };
 
-// 영수증 날짜 기준 최적 운행 건 ID 탐색 (1순위: 당일, 2순위: 전날 새벽/야간 주유 대응)
 const findBestMatchRecordId = (
   receiptDate: string,
   candidates: Array<{ id: string; date: string }>
@@ -284,7 +285,7 @@ const loadXlsxLibrary = (): Promise<any> => {
       return;
     }
     const script = document.createElement('script');
-    script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.src = '[https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js](https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js)';
     script.async = true;
     script.onload = () => {
       if (win.XLSX) resolve(win.XLSX);
@@ -312,7 +313,6 @@ const prepareExcelSlices = async (
   const headerRow = rows[0];
   let dataRows = rows.slice(1);
 
-  // 로지 통장식로그 등 '타입' 컬럼이 있는 경우 '(+)선입금' 행만 추출
   const typeColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '타입');
   const noteColIdx = headerRow.findIndex((h: any) => String(h || '').trim() === '비고');
   if (typeColIdx !== -1) {
@@ -474,7 +474,6 @@ const prepareUniversalSlices = (
   });
 };
 
-// 1:N 묶음 입금 탐색 (2~4건 조합, 최대 24개 후보 티켓 내에서 고속 탐색)
 function findBundleCombination(
   tickets: UnpaidTicket[],
   targetAmount: number,
@@ -489,7 +488,6 @@ function findBundleCombination(
   let bestCombo: UnpaidTicket[] | null = null;
   let bestDiff = tolerance + 1;
 
-  // 2건 조합
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       if (candidates[i].recordId === candidates[j].recordId) continue;
@@ -503,7 +501,6 @@ function findBundleCombination(
   }
   if (bestCombo) return bestCombo;
 
-  // 3건 조합
   const limit3 = Math.min(n, 20);
   for (let i = 0; i < limit3; i++) {
     for (let j = i + 1; j < limit3; j++) {
@@ -521,7 +518,6 @@ function findBundleCombination(
   }
   if (bestCombo) return bestCombo;
 
-  // 4건 조합
   const limit4 = Math.min(n, 16);
   for (let i = 0; i < limit4; i++) {
     for (let j = i + 1; j < limit4; j++) {
@@ -551,7 +547,7 @@ export default function UniversalSmartUpload({
   existingExpenses,
   onUniversalSaved,
 }: UniversalSmartUploadProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement null |>(null);
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -567,7 +563,6 @@ export default function UniversalSmartUpload({
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
-  // 1단계(신규 일지) + 2단계(대납 청구) + 기존 DB를 합쳐 최신 가상 운행 목록 생성
   const buildVirtualRecords = (
     curDispatches: DraftDispatch[],
     curExpenses: DraftExpense[]
@@ -615,7 +610,6 @@ export default function UniversalSmartUpload({
         });
       });
 
-    // 2단계에서 '대납 청구'로 운행 건에 연결된 주유/부대비 합산
     curExpenses
       .filter((e) => e.selected && e.costType === 'ADVANCE' && e.linkedRecordId)
       .forEach((e) => {
@@ -671,7 +665,6 @@ export default function UniversalSmartUpload({
     return list;
   };
 
-  // 고도화 6-케이스 입금 매칭 엔진
   const matchDepositsEngine = (
     rawDeposits: DraftDeposit[],
     vRecords: VirtualRecord[]
@@ -679,7 +672,6 @@ export default function UniversalSmartUpload({
     const allTickets = buildUnpaidTickets(vRecords);
     const usedTicketKeys = new Set<string>();
 
-    // 이미 수동으로 지정한 항목의 티켓은 먼저 선점
     rawDeposits.forEach((dep) => {
       if (dep.manualOverride) {
         dep.targets.forEach((t) => {
@@ -720,7 +712,6 @@ export default function UniversalSmartUpload({
       let bestType: DraftDeposit['matchType'] = 'UNMATCHED';
       let bestKeysToConsume: string[] = [];
 
-      // 1) 단건(1:1) 정밀 매칭
       for (const r of vRecords) {
         const days = diffDays(dep.date, r.date);
         if (days < -1 || days > 60) continue;
@@ -997,7 +988,6 @@ export default function UniversalSmartUpload({
     return [...receipts, ...Array.from(groupedMap.values())];
   }, [expenses, groupDeductions]);
 
-  // --- 경비 일괄 선택 및 일괄 변경 핸들러 ---
   const allExpensesSelected =
     displayedExpenses.length > 0 && displayedExpenses.every((e) => e.selected);
   const selectedExpenseCount = displayedExpenses.filter((e) => e.selected).length;
@@ -1045,7 +1035,6 @@ export default function UniversalSmartUpload({
     );
   };
 
-  // --- 입금 매칭 일괄 선택 / 해제 핸들러 ---
   const matchedDepositsList = deposits.filter((d) => d.targets.length > 0);
   const allMatchedDepositsSelected =
     matchedDepositsList.length > 0 && matchedDepositsList.every((d) => d.selected);
@@ -1173,7 +1162,10 @@ export default function UniversalSmartUpload({
                     c.date === date &&
                     toNumber(c.grossAmount) === gross &&
                     ((startTime && c.startTime === startTime) ||
-                      (depKey && normPlace(c.departure) === depKey && dstKey && normPlace(c.destination) === dstKey))
+                      (depKey &&
+                        normPlace(c.departure) === depKey &&
+                        dstKey &&
+                        normPlace(c.destination) === dstKey))
                 );
               if (isSliceDup) return;
 
@@ -1189,7 +1181,10 @@ export default function UniversalSmartUpload({
                 if (c.date !== date || toNumber(c.grossAmount) !== gross || gross <= 0) return false;
                 if (startTime && c.startTime === startTime) return true;
                 return Boolean(
-                  depKey && normPlace(c.departure) === depKey && dstKey && normPlace(c.destination) === dstKey
+                  depKey &&
+                    normPlace(c.departure) === depKey &&
+                    dstKey &&
+                    normPlace(c.destination) === dstKey
                 );
               });
 
@@ -1226,7 +1221,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 2) 영수증·카드 경비 수집
+            // 2) 영수증·카드 경비 수집 (카드 승인취소·환불·마이너스 금액 2차 원천 차단)
             const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
             const recordCandidates = [
               ...existingRecords.map((r) => ({ id: r.id, date: r.date })),
@@ -1241,8 +1236,28 @@ export default function UniversalSmartUpload({
               const category = TAX_CATEGORIES.some((c) => c.value === raw.category)
                 ? raw.category
                 : '기타';
+              const rawAmtStr = String(raw.amount ?? 0).trim();
+              const isNegativeAmt =
+                rawAmtStr.startsWith('-') || (typeof raw.amount === 'number' && raw.amount < 0);
               const amt = toNumber(raw.amount);
               const merchant = String(raw.merchant || '').trim();
+              const taxHint = String(raw.taxHint || '').trim();
+
+              if (
+                Boolean(raw.isCancelled) ||
+                isNegativeAmt ||
+                CANCELLED_EXPENSE_PATTERN.test(`${merchant} ${taxHint}`)
+              ) {
+                collectedSkipped.push({
+                  tempId: `uni_skip_exp_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  date,
+                  amount: isNegativeAmt ? -amt : amt,
+                  description: merchant || category,
+                  reason: '카드 승인취소·환불 건 자동 제외',
+                });
+                return;
+              }
+
               const evidenceType = EVIDENCE_TYPES.includes(raw.evidenceType)
                 ? raw.evidenceType
                 : '신용카드';
@@ -1290,7 +1305,7 @@ export default function UniversalSmartUpload({
                 amount: amt > 0 ? formatComma(amt) : '',
                 merchant,
                 evidenceType,
-                taxHint: String(raw.taxHint || '').trim(),
+                taxHint,
                 costType: autoReimbursable && autoLinkedId ? 'ADVANCE' : 'SELF',
                 advanceKind: isFuel ? 'FUEL' : 'EXTRA',
                 linkedRecordId: autoLinkedId,
@@ -1560,7 +1575,6 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // (사전 준비) 2단계 대납 경비를 운행 ID별로 합산
       const advanceByRecordId = new Map<string, { fuel: number; extra: number }>();
       selectedAdvanceExpenses.forEach((e) => {
         const prev = advanceByRecordId.get(e.linkedRecordId) || { fuel: 0, extra: 0 };
@@ -2041,7 +2055,6 @@ export default function UniversalSmartUpload({
               <>
                 {displayedExpenses.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#EC4899]/35 rounded-xl px-3.5 py-2 mb-2.5 text-xs">
-                    {/* 좌측: 모두 선택 / 해제 */}
                     <label className="flex items-center gap-2 font-extrabold text-white cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -2054,7 +2067,6 @@ export default function UniversalSmartUpload({
                       </span>
                     </label>
 
-                    {/* 우측: 선택 항목 일괄 경비종류 변경 & 구분 일괄 변경 */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <select
                         value={bulkCategory}
@@ -2416,7 +2428,6 @@ export default function UniversalSmartUpload({
                             </div>
                           </div>
 
-                          {/* 매칭된 티켓 칩 목록 (1:1 또는 1:N 묶음 표시) */}
                           {dep.targets.length > 0 && (
                             <div className="flex flex-wrap gap-1.5">
                               {dep.targets.map((t, idx) => (
@@ -2443,7 +2454,6 @@ export default function UniversalSmartUpload({
                             </div>
                           )}
 
-                          {/* 수동 티켓 추가(1:N 묶음 포함) 드롭다운 */}
                           <select
                             value=""
                             onChange={(e) => addManualTargetToDeposit(dep.tempId, e.target.value)}
