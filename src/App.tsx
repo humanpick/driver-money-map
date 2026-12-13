@@ -20,11 +20,7 @@ Award, Crown, BookmarkPlus, Radio, Send, Building2, Info, Map, Target, Navigatio
 
 } from 'lucide-react';
 
-import BatchDispatchUpload from './BatchDispatchUpload';
-
-import MileageSettlementUpload from './MileageSettlementUpload';
-
-import ExpenseReceiptUpload, { TAX_EXPENSE_CATEGORIES } from './ExpenseReceiptUpload';
+import { TAX_EXPENSE_CATEGORIES } from './ExpenseReceiptUpload';
 
 import UniversalSmartUpload from './UniversalSmartUpload';
 
