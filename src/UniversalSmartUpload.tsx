@@ -188,6 +188,10 @@ const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세�
 const CANCELLED_EXPENSE_PATTERN =
   /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
 
+// 오픈마일 포인트 화면 고유 문구 패턴 ("운행완료 - 150러6907", "기사배정 - 150러6907", "산재보험차감 - ...", "고용보험차감 - ...", "원천징수 차감 - ...", "포인트출금")
+const OPENMILE_SIGNATURE_PATTERN =
+  /(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금/;
+
 const TAX_CATEGORIES = [
   { value: '대중교통', label: '대중교통 (KTX·버스·지하철·택시)' },
   { value: '숙박비', label: '숙박비 (출장 모텔·호텔)' },
@@ -279,8 +283,12 @@ const normalizeDeductionGroup = (desc: string): string => {
 const getSkipReason = (desc: string, amount: number): string => {
   if (amount === 0) return '0원 항목';
   const s = desc.replace(/\s+/g, '');
-  if (s.includes('운행수수료')) return '운행 일지 20% 수수료에 이미 반영됨';
-  if (s === '출금' || s.includes('계좌출금')) return '본인 계좌 이체(경비 아님)';
+  if (s.includes('운행수수료') || s.includes('기사배정')) {
+    return '운행 일지 20% 수수료에 이미 반영됨';
+  }
+  if (s === '출금' || s.includes('계좌출금') || s.includes('포인트출금')) {
+    return '본인 계좌 포인트 출금(경비 아님)';
+  }
   if (s.includes('가상계좌입금')) return '본인 가상계좌 충전 입금';
   if (s.includes('산재보험') || s.includes('고용보험')) return '보험료 환급/정산 항목';
   return '자동 제외 대상';
@@ -370,6 +378,7 @@ const processExcelFileDirect = async (
       const isDeposit = typeVal.includes('선입금') || typeVal.includes('입금') || typeVal.startsWith('(+)');
       const isWithdraw = typeVal.includes('선출금') || typeVal.includes('출금') || typeVal.startsWith('(-)');
       const desc = noteVal || typeVal;
+      const rowPlatform = OPENMILE_SIGNATURE_PATTERN.test(desc) ? '오픈마일' : defaultPlatform;
 
       if (numAmt === 0) {
         directSkipped.push({
@@ -402,13 +411,14 @@ const processExcelFileDirect = async (
           desc.includes('후불') ||
           desc.includes('완)') ||
           desc.includes('운임') ||
+          desc.includes('운행완료') ||
           desc.includes('정산') ||
           desc.includes('타사');
 
         directDeposits.push({
           tempId: `xl_dep_${Date.now()}_${fIdx}_${rIdx}`,
           selected: false,
-          platform: defaultPlatform,
+          platform: rowPlatform,
           date: dateStr,
           amount: numAmt,
           description: desc,
@@ -424,7 +434,13 @@ const processExcelFileDirect = async (
 
       if (isWithdraw) {
         const compact = desc.replace(/\s+/g, '');
-        if (compact.includes('운행수수료') || compact === '출금' || compact.includes('계좌출금')) {
+        if (
+          compact.includes('운행수수료') ||
+          compact.includes('기사배정') ||
+          compact === '출금' ||
+          compact.includes('계좌출금') ||
+          compact.includes('포인트출금')
+        ) {
           directSkipped.push({
             tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
             date: dateStr,
@@ -464,7 +480,7 @@ const processExcelFileDirect = async (
           isDuplicate: false,
           date: dateStr,
           category,
-          platform: defaultPlatform,
+          platform: rowPlatform,
           amount: formatComma(numAmt),
           merchant: desc,
           evidenceType: '계좌이체',
@@ -1588,17 +1604,27 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집
+            // 3) 마일리지·은행 입출금 내역 수집 (오픈마일 스타일 자동 감지 포함)
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
+            const isOpenmileScreen =
+              d.ledgerPlatform === '오픈마일' ||
+              rawLedger.some((e: any) =>
+                OPENMILE_SIGNATURE_PATTERN.test(String(e?.description || ''))
+              );
+
             rawLedger.forEach((entry: any, idx: number) => {
-              const platform = String(entry.platform || d.ledgerPlatform || '아이콘');
+              const description = String(entry.description || '').trim();
+              const isOpenmileRow =
+                isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description);
+              const platform = isOpenmileRow
+                ? '오픈마일'
+                : String(entry.platform || d.ledgerPlatform || '아이콘');
               const date =
                 typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
                   ? entry.date
                   : today;
               const amount = Number(entry.amount) || 0;
               const balance = Number(entry.balance) || 0;
-              const description = String(entry.description || '').trim();
               const senderName = String(entry.senderName || '').trim();
               const normDesc = description.replace(/\s+/g, '');
 
@@ -1609,7 +1635,11 @@ export default function UniversalSmartUpload({
               if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
               seenLedgerKeys.add(dedupKey);
 
-              if (entry.kind === 'SKIP') {
+              if (
+                entry.kind === 'SKIP' ||
+                normDesc.includes('기사배정') ||
+                normDesc.includes('포인트출금')
+              ) {
                 collectedSkipped.push({
                   tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   date,
@@ -1656,7 +1686,7 @@ export default function UniversalSmartUpload({
                   description,
                   senderName,
                   kind:
-                    entry.kind === 'DEPOSIT_SETTLEMENT'
+                    entry.kind === 'DEPOSIT_SETTLEMENT' || normDesc.includes('운행완료')
                       ? 'DEPOSIT_SETTLEMENT'
                       : 'DEPOSIT_OTHER',
                   targets: [],
