@@ -4980,51 +4980,7 @@ return (
       )}
 
       {claimGroupByDate ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {groupedByDateList.length === 0 ? (
-            <div className="col-span-full text-center py-10 text-slate-500 text-xs">
-              {unpaidRecords.length === 0
-                ? '현재 미입금 내역이 없습니다.'
-                : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
-            </div>
-          ) : (
-            groupedByDateList.map((grp) => {
-              const dateRecords = grp.items.map((it) => it.record);
-              const totalDayUnpaid = grp.unpaidGross + grp.unpaidExp;
-              const trafficBadge =
-                grp.trafficLevel === 'red'
-                  ? { cls: 'bg-[#EC4899] text-white', label: `🔴 D+${grp.dDays} 경보` }
-                  : grp.trafficLevel === 'yellow'
-                  ? { cls: 'bg-amber-500/20 text-amber-300 border border-amber-400/40', label: `🟡 D+${grp.dDays} 지연` }
-                  : { cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', label: `🟢 D+${grp.dDays}` };
-
-              return (
-                <div
-                  key={grp.date}
-                  className="bg-[#0B1120] border border-[#8B5CF6]/45 hover:border-[#38BDF8]/70 rounded-xl p-5 flex flex-col justify-between transition-all shadow-lg"
-                >
-                  <div>
-                    <div className="flex justify-between items-center gap-2 mb-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded ${trafficBadge.cls}`}>
-                          {trafficBadge.label}
-                        </span>
-                        <span className="px-2 py-0.5 bg-[#38BDF8]/20 text-[#38BDF8] text-[10px] font-extrabold rounded">
-                          총 {grp.items.length}건 통합
-                        </span>
-                        {grp.platforms.map((pf) => (
-                          <span
-                            key={pf}
-                            className="px-2 py-0.5 bg-[#8B5CF6]/20 text-[#C4B5FD] text-[10px] font-bold rounded"
-                          >
-                            {pf}
-                          </span>
-                        ))}
-                      </div>
-                      <span className="text-xs font-extrabold text-white font-mono">{grp.date}</span>
-                    </div>
-
-                    <div className="space-y-2 my-2 max-h-48 overflow-y-auto pr-1">
+        <div className="space-y-2 my-2 max-h-48 overflow-y-auto pr-1">
                       {grp.items.map(({ record: r, expAmt }, idx) => {
                         const gAmt = Number(r.grossAmount) || 0;
                         const isStandaloneExp = gAmt === 0 && expAmt > 0;
@@ -5039,15 +4995,25 @@ return (
                                   <Fuel className="w-3.5 h-3.5 shrink-0" />
                                   {r.departure || '대납 주유비'}
                                 </span>
-                                <span
-                                  className={
-                                    r.isExpensePaid
-                                      ? 'text-emerald-400 line-through font-bold'
-                                      : 'text-amber-300 font-extrabold'
-                                  }
-                                >
-                                  {expAmt.toLocaleString()}원
-                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span
+                                    className={
+                                      r.isExpensePaid
+                                        ? 'text-emerald-400 line-through font-bold'
+                                        : 'text-amber-300 font-extrabold'
+                                    }
+                                  >
+                                    {expAmt.toLocaleString()}원
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditModal(r)}
+                                    className="p-1 rounded bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
+                                    title="항목 수정"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
+                                  </button>
+                                </div>
                               </div>
                             ) : (
                               <>
@@ -5055,15 +5021,25 @@ return (
                                   <span className="text-white font-bold leading-snug">
                                     {idx + 1}. {r.departure} → {r.destination}
                                   </span>
-                                  <span
-                                    className={
-                                      r.isGrossPaid
-                                        ? 'text-emerald-400 line-through shrink-0'
-                                        : 'text-white font-extrabold shrink-0'
-                                    }
-                                  >
-                                    {gAmt.toLocaleString()}원
-                                  </span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span
+                                      className={
+                                        r.isGrossPaid
+                                          ? 'text-emerald-400 line-through'
+                                          : 'text-white font-extrabold'
+                                      }
+                                    >
+                                      {gAmt.toLocaleString()}원
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditModal(r)}
+                                      className="p-1 rounded bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
+                                      title="항목 수정"
+                                    >
+                                      <Edit2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 </div>
                                 {expAmt > 0 && (
                                   <div className="flex justify-between items-center text-[11px] pl-3">
