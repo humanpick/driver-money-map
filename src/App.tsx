@@ -5064,7 +5064,6 @@ return (
                         );
                       })}
                     </div>
-
                     <div className="mt-3 pt-2.5 border-t border-white/10 space-y-1 text-xs">
                       {grp.unpaidGross > 0 && (
                         <div className="flex justify-between text-slate-300">
