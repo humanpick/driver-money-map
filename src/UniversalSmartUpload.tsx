@@ -995,7 +995,7 @@ export default function UniversalSmartUpload({
 
             const d = json.data || {};
 
-            // 1) 운행 일지 수집
+            // 1) 운행 일지 수집 (자동 입금완료 처리 금지 · 무조건 미입금으로 등록 후 수동 확인)
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
@@ -1010,7 +1010,7 @@ export default function UniversalSmartUpload({
               const gross = toNumber(raw.grossAmount);
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
               const memo = String(raw.memo || '').trim();
-              const isCashPaid = Boolean(raw.isCashPaid) && !/완후/.test(`${memo} ${dep} ${dst}`);
+              const isCashPaid = false;
 
               const depKey = normPlace(dep);
               const dstKey = normPlace(dst);
@@ -1771,7 +1771,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  주유비는 탁송 건과 합치지 않고 해당 날짜에 별도 건으로 등록되며, 입금 매칭은 직접 선택하실 때만 반영됩니다.
+                  모든 운행 일지는 미입금 상태로 등록되며, 입금 처리는 직접 선택하실 때만 반영됩니다.
                 </p>
               </div>
               <button
@@ -1879,7 +1879,7 @@ export default function UniversalSmartUpload({
                               }
                               className="w-3 h-3 rounded text-emerald-400 cursor-pointer"
                             />
-                            💵 현금 즉시완납
+                            💵 수동 현금완납 표시
                           </label>
                         </div>
                         <button
@@ -2199,7 +2199,7 @@ export default function UniversalSmartUpload({
                                 <option value="EXTRA">대납 톨비/부대비</option>
                               </select>
                               <span>
-                                → 탁송 운임과 합치지 않고 <strong>{item.date}</strong> 일지에 별도 단독 건으로 등록됩니다.
+                                → 탁송 운임과 합치지 않고 <strong>{item.date}</strong> 일지에 별도 단독 건(미입금)으로 등록됩니다.
                               </span>
                             </div>
                           </div>
