@@ -238,14 +238,17 @@ const normalizePlatformName = (p: string): string => {
   return p || '미지정';
 };
 
-// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환
+// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환 (카카오톡 자동 저장 파일명 KakaoTalk_ 제외)
 const detectPlatformFromFileName = (fileName: string): string | null => {
-  const lower = (fileName || '').toLowerCase();
-  if (lower.includes('로지') || lower.includes('logi')) return '로지';
-  if (lower.includes('아이콘') || lower.includes('icon')) return '아이콘';
-  if (lower.includes('오픈마일') || lower.includes('openmile')) return '오픈마일';
-  if (lower.includes('카카오') || lower.includes('kakao')) return '카카오T';
-  if (lower.includes('티맵') || lower.includes('tmap')) return '티맵';
+  const cleaned = (fileName || '')
+    .toLowerCase()
+    .replace(/^kakaotalk[_-]?/g, '')
+    .replace(/카카오톡/g, '');
+  if (cleaned.includes('로지') || cleaned.includes('logi')) return '로지';
+  if (cleaned.includes('아이콘') || cleaned.includes('icon')) return '아이콘';
+  if (cleaned.includes('오픈마일') || cleaned.includes('openmile')) return '오픈마일';
+  if (cleaned.includes('카카오t') || cleaned.includes('카카오') || cleaned.includes('kakaot')) return '카카오T';
+  if (cleaned.includes('티맵') || cleaned.includes('tmap')) return '티맵';
   return null;
 };
 
@@ -1155,9 +1158,11 @@ export default function UniversalSmartUpload({
           continue;
         }
 
-        // 파일명 또는 스샷 시그니처 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일)로 확정된 플랫폼
-        const lockedPlatform = explicitFilePlatform || detectedColorPlatform;
-
+        // 이미지 스샷은 시그니처 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일)를 최우선 적용, 엑셀은 파일명 적용
+        const lockedPlatform = isExcel
+          ? explicitFilePlatform
+          : detectedColorPlatform || explicitFilePlatform;
+        
         for (let sIdx = 0; sIdx < slices.length; sIdx++) {
           setProgressText(
             slices.length > 1
