@@ -185,8 +185,18 @@ const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세�
 const CANCELLED_EXPENSE_PATTERN =
   /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
 
+// 오픈마일 등 운행·정산 내역 내 취소 건 감지 패턴
+const CANCELLED_DISPATCH_PATTERN =
+  /^취소\b|\b취소\b|오더\s*취소|배차\s*취소|운행\s*취소|예약\s*취소|접수\s*취소|승인\s*취소|환불/i;
+
 const OPENMILE_SIGNATURE_PATTERN =
-  /(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금/;
+  /(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금|현대인증중고차|헤이딜러|우리금융캐피탈|롯데오토케어/;
+
+const LOGI_SIGNATURE_PATTERN =
+  /잔액이동\/콜마너|전일오더정산|마일\s*선입금충전\s*오더|자동스케줄-보험료|오더번호\s*\d{6,}/;
+
+const ICON_SIGNATURE_PATTERN =
+  /완후\)탁\)|톨포\]|적요\)/;
 
 const TAX_CATEGORIES = [
   { value: '대중교통', label: '대중교통 (KTX·버스·지하철·택시)' },
@@ -228,7 +238,7 @@ const normalizePlatformName = (p: string): string => {
   return p || '미지정';
 };
 
-// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환 (없으면 null)
+// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환
 const detectPlatformFromFileName = (fileName: string): string | null => {
   const lower = (fileName || '').toLowerCase();
   if (lower.includes('로지') || lower.includes('logi')) return '로지';
@@ -237,6 +247,65 @@ const detectPlatformFromFileName = (fileName: string): string | null => {
   if (lower.includes('카카오') || lower.includes('kakao')) return '카카오T';
   if (lower.includes('티맵') || lower.includes('tmap')) return '티맵';
   return null;
+};
+
+// 이미지 상단·본문의 앱 시그니처 컬러를 분석하여 로지(연녹색) / 아이콘(황토색) / 오픈마일(블루) 자동 판별
+const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
+  try {
+    const sampleW = 180;
+    const scale = Math.min(1, sampleW / img.width);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let limeGreenScore = 0; // 로지1/로지2: 연녹색/라임 그린 계열
+    let mustardAmberScore = 0; // 아이콘: 연한 황갈색/머스타드 앰버 계열
+    let royalBlueScore = 0; // 오픈마일: 블루/네이비 블루 계열
+
+    const topLimitY = Math.floor(h * 0.35);
+
+    for (let y = 0; y < h; y++) {
+      const weight = y <= topLimitY ? 2.5 : 1.0;
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+
+        // 1) 로지 연녹색 (R: 120~200, G: 185~245, B: 20~110, G가 R·B보다 뚜렷이 높음)
+        if (g >= 180 && r >= 110 && r <= 205 && b <= 115 && g - r >= 25 && g - b >= 95) {
+          limeGreenScore += weight;
+        }
+
+        // 2) 아이콘 황토/머스타드 앰버 (R: 210~255, G: 145~205, B: 0~75, R > G > B)
+        if (r >= 205 && g >= 135 && g <= 210 && b <= 80 && r - g >= 30 && g - b >= 85) {
+          mustardAmberScore += weight;
+        }
+
+        // 3) 오픈마일 로열 블루 / 딥 블루 (B: 150~255, G: 70~165, R: 0~75, B가 R보다 월등히 높음)
+        if (b >= 155 && r <= 75 && g >= 65 && g <= 170 && b - r >= 105 && b - g >= 30) {
+          royalBlueScore += weight;
+        }
+      }
+    }
+
+    const minThreshold = w * h * 0.012; // 화면의 1.2% 이상 시그니처 컬러가 검출될 때 확정
+    const maxScore = Math.max(limeGreenScore, mustardAmberScore, royalBlueScore);
+    if (maxScore < minThreshold) return null;
+
+    if (maxScore === limeGreenScore) return '로지';
+    if (maxScore === mustardAmberScore) return '아이콘';
+    if (maxScore === royalBlueScore) return '오픈마일';
+    return null;
+  } catch {
+    return null;
+  }
 };
 
 const formatComma = (val: string | number) => {
@@ -381,11 +450,24 @@ const processExcelFileDirect = async (
       const isDeposit = typeVal.includes('선입금') || typeVal.includes('입금') || typeVal.startsWith('(+)');
       const isWithdraw = typeVal.includes('선출금') || typeVal.includes('출금') || typeVal.startsWith('(-)');
       const desc = noteVal || typeVal;
-      // 파일명에 어플명이 명시된 경우 해당 어플로 고정
+
+      if (CANCELLED_DISPATCH_PATTERN.test(`${typeVal} ${desc}`)) {
+        directSkipped.push({
+          tempId: `xl_skip_${Date.now()}_${fIdx}_${rIdx}`,
+          date: dateStr,
+          amount: numAmt,
+          description: desc,
+          reason: '취소 오더/내역 자동 제외',
+        });
+        return;
+      }
+
       const rowPlatform = explicitFilePlatform
         ? explicitFilePlatform
         : OPENMILE_SIGNATURE_PATTERN.test(desc)
         ? '오픈마일'
+        : ICON_SIGNATURE_PATTERN.test(desc)
+        ? '아이콘'
         : defaultPlatform;
 
       if (numAmt === 0) {
@@ -573,12 +655,16 @@ const prepareUniversalSlices = (
   file: File,
   maxWidth = 1280,
   quality = 0.85
-): Promise<Array<{ base64: string; mimeType: string }>> => {
+): Promise<{
+  slices: Array<{ base64: string; mimeType: string }>;
+  detectedColorPlatform: string | null;
+}> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
+        const detectedColorPlatform = detectPlatformByImageColor(img);
         const scale = Math.min(1, maxWidth / img.width);
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
@@ -598,7 +684,10 @@ const prepareUniversalSlices = (
           if (dataUrl.length > 2_800_000) {
             dataUrl = canvas.toDataURL('image/jpeg', 0.65);
           }
-          resolve([{ base64: dataUrl, mimeType: 'image/jpeg' }]);
+          resolve({
+            slices: [{ base64: dataUrl, mimeType: 'image/jpeg' }],
+            detectedColorPlatform,
+          });
           return;
         }
 
@@ -650,7 +739,7 @@ const prepareUniversalSlices = (
           if (y + drawBodyH >= targetH) break;
           y += Math.max(120, bodySliceH - overlap);
         }
-        resolve(slices);
+        resolve({ slices, detectedColorPlatform });
       };
       img.onerror = () => reject(new Error('이미지 로드 실패'));
       img.src = String(reader.result || '');
@@ -837,7 +926,7 @@ export default function UniversalSmartUpload({
     [virtualRecords]
   );
 
-  // 입금 건별 어플 + ±7일 이내 필터링 + 동일금액 우선 정렬 + 탁송비/주유비 분리
+  // 입금 건별 어플(컬러/파일명 확정) + ±7일 이내 필터링 + 동일금액 우선 정렬 + 탁송비/주유비 분리
   const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
     const depPf = normalizePlatformName(dep.platform);
     const hasSpecificPlatform = depPf !== '미지정' && depPf !== '은행' && depPf !== '공통';
@@ -860,7 +949,6 @@ export default function UniversalSmartUpload({
         }
         if (matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform) {
           const tPf = normalizePlatformName(t.platform);
-          // 파일명에서 로지 등 어플이 확정된 경우(strictPlatform)에는 정확히 해당 어플만 매칭
           if (dep.strictPlatform) {
             if (tPf !== depPf) return false;
           } else {
@@ -1042,6 +1130,7 @@ export default function UniversalSmartUpload({
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
         const explicitFilePlatform = detectPlatformFromFileName(file.name);
+        let detectedColorPlatform: string | null = null;
         const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
         let slices: Array<{ base64: string; mimeType: string }> = [];
 
@@ -1057,12 +1146,17 @@ export default function UniversalSmartUpload({
             }
             slices = excelRes.slices;
           } else {
-            slices = await prepareUniversalSlices(file);
+            const prepared = await prepareUniversalSlices(file);
+            slices = prepared.slices;
+            detectedColorPlatform = prepared.detectedColorPlatform;
           }
         } catch (err: any) {
           errors.push(`${file.name}: ${err?.message || '파일 처리 실패'}`);
           continue;
         }
+
+        // 파일명 또는 스샷 시그니처 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일)로 확정된 플랫폼
+        const lockedPlatform = explicitFilePlatform || detectedColorPlatform;
 
         for (let sIdx = 0; sIdx < slices.length; sIdx++) {
           setProgressText(
@@ -1070,6 +1164,8 @@ export default function UniversalSmartUpload({
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장 · 구간 ${sIdx + 1}/${slices.length})`
               : files.length > 1
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
+              : lockedPlatform
+              ? `[${lockedPlatform}] 화면 인식 · AI 분석 중...`
               : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
           );
 
@@ -1096,25 +1192,49 @@ export default function UniversalSmartUpload({
 
             const d = json.data || {};
 
-            // 1) 운행 일지 수집 (무조건 미입금으로 등록 후 수동 확인)
+            // 1) 운행 일지 수집 (취소 오더는 무조건 제외하고 자동 제외 탭으로 보냄)
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
                 typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
                   ? raw.date
                   : today;
-              const platform = explicitFilePlatform
-                ? explicitFilePlatform
-                : PLATFORMS.includes(raw.platform)
-                ? raw.platform
-                : '로지';
               const dep = String(raw.departure || '').trim();
               const dst = String(raw.destination || '').trim();
               const startTime = String(raw.startTime || '').trim();
               const endTime = String(raw.endTime || '').trim();
               const gross = toNumber(raw.grossAmount);
-              const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
               const memo = String(raw.memo || '').trim();
+              const rawStatus = String(raw.status || '').trim();
+
+              // 오픈마일 '취소 13:30 ...' 등 취소 상태 오더는 일지에 등록하지 않고 자동 제외
+              if (
+                Boolean(raw.isCancelled) ||
+                CANCELLED_DISPATCH_PATTERN.test(`${rawStatus} ${memo} ${dep} ${dst}`)
+              ) {
+                collectedSkipped.push({
+                  tempId: `uni_skip_disp_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  date,
+                  amount: gross,
+                  description: `${dep || '출발지'} → ${dst || '도착지'} ${memo ? `(${memo})` : ''}`.trim(),
+                  reason: '취소 오더 자동 제외',
+                });
+                return;
+              }
+
+              const platform = lockedPlatform
+                ? lockedPlatform
+                : OPENMILE_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '오픈마일'
+                : ICON_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '아이콘'
+                : LOGI_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '로지'
+                : PLATFORMS.includes(raw.platform)
+                ? raw.platform
+                : '로지';
+
+              const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
               const isCashPaid = false;
 
               const depKey = normPlace(dep);
@@ -1270,25 +1390,27 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집
+            // 3) 마일리지·은행 입출금 내역 수집 (컬러·패턴·파일명으로 앱 자동 확정 + 취소 건 제외)
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
+              lockedPlatform === '오픈마일' ||
               d.ledgerPlatform === '오픈마일' ||
               rawLedger.some((e: any) =>
                 OPENMILE_SIGNATURE_PATTERN.test(String(e?.description || ''))
               );
+            const isLogiScreen =
+              lockedPlatform === '로지' ||
+              rawLedger.some((e: any) =>
+                LOGI_SIGNATURE_PATTERN.test(String(e?.description || ''))
+              );
+            const isIconScreen =
+              lockedPlatform === '아이콘' ||
+              rawLedger.some((e: any) =>
+                ICON_SIGNATURE_PATTERN.test(String(e?.description || ''))
+              );
 
             rawLedger.forEach((entry: any, idx: number) => {
               const description = String(entry.description || '').trim();
-              const isOpenmileRow =
-                isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description);
-              const platform = explicitFilePlatform
-                ? explicitFilePlatform
-                : normalizePlatformName(
-                    isOpenmileRow
-                      ? '오픈마일'
-                      : String(entry.platform || d.ledgerPlatform || '아이콘')
-                  );
               const date =
                 typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
                   ? entry.date
@@ -1298,17 +1420,48 @@ export default function UniversalSmartUpload({
               const senderName = String(entry.senderName || '').trim();
               const normDesc = description.replace(/\s+/g, '');
 
+              const resolvedPlatform = lockedPlatform
+                ? lockedPlatform
+                : isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description)
+                ? '오픈마일'
+                : isLogiScreen || LOGI_SIGNATURE_PATTERN.test(description)
+                ? '로지'
+                : isIconScreen || ICON_SIGNATURE_PATTERN.test(description)
+                ? '아이콘'
+                : normalizePlatformName(String(entry.platform || d.ledgerPlatform || '로지'));
+
+              const isStrict = Boolean(
+                lockedPlatform ||
+                  isOpenmileScreen ||
+                  isLogiScreen ||
+                  isIconScreen ||
+                  PLATFORMS.includes(resolvedPlatform)
+              );
+
               const dedupKey =
                 balance > 0
-                  ? `${platform}|${date}|${amount}|${balance}|${normDesc}`
-                  : `${platform}|${date}|${amount}|${normDesc}|${senderName}|${sIdx}`;
+                  ? `${resolvedPlatform}|${date}|${amount}|${balance}|${normDesc}`
+                  : `${resolvedPlatform}|${date}|${amount}|${normDesc}|${senderName}|${sIdx}`;
               if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
               seenLedgerKeys.add(dedupKey);
+
+              if (CANCELLED_DISPATCH_PATTERN.test(`${description} ${senderName}`)) {
+                collectedSkipped.push({
+                  tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
+                  date,
+                  amount,
+                  description: senderName ? `${senderName} (${description})` : description,
+                  reason: '취소 오더/내역 자동 제외',
+                });
+                return;
+              }
 
               if (
                 entry.kind === 'SKIP' ||
                 normDesc.includes('기사배정') ||
-                normDesc.includes('포인트출금')
+                normDesc.includes('포인트출금') ||
+                normDesc.includes('전일오더정산') ||
+                normDesc.includes('잔액이동')
               ) {
                 collectedSkipped.push({
                   tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
@@ -1332,7 +1485,7 @@ export default function UniversalSmartUpload({
                   isDuplicate: false,
                   date,
                   category,
-                  platform: platform === '은행' ? '공통' : platform,
+                  platform: resolvedPlatform === '은행' ? '공통' : resolvedPlatform,
                   amount: formatComma(absAmt),
                   merchant: description,
                   evidenceType: '계좌이체',
@@ -1349,8 +1502,8 @@ export default function UniversalSmartUpload({
                 collectedDeposits.push({
                   tempId: `uni_dep_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   selected: false,
-                  platform,
-                  strictPlatform: Boolean(explicitFilePlatform),
+                  platform: resolvedPlatform,
+                  strictPlatform: isStrict,
                   date,
                   amount,
                   description,
@@ -1883,7 +2036,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  파일명에 어플명(로지·아이콘·오픈마일 등)이 있으면 해당 어플의 ±7일 이내 내역만 추려서 보여줍니다.
+                  로지(연녹색)·아이콘(황토색)·오픈마일(블루) 컬러를 자동 인식하며, 취소 오더는 자동 제외됩니다.
                 </p>
               </div>
               <button
@@ -2548,7 +2701,7 @@ export default function UniversalSmartUpload({
                               </select>
                               {dep.strictPlatform && (
                                 <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35 text-[10px] font-extrabold">
-                                  파일명 확정
+                                  앱 확정
                                 </span>
                               )}
                               <span className="text-xs font-bold text-slate-200">{dep.date}</span>
