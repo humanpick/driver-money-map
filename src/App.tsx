@@ -759,7 +759,6 @@ const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 const [claimFilter, setClaimFilter] = useState<'ALL' | 'D5' | 'FUEL_ONLY'>('ALL');
 const [claimMonthFilter, setClaimMonthFilter] = useState<string>('ALL');
 const [claimGroupByDate, setClaimGroupByDate] = useState<boolean>(true);
-const [claimGroupByDate, setClaimGroupByDate] = useState<boolean>(true);
 const [claimDateFilter, setClaimDateFilter] = useState<string>('ALL');
 
 const handleCalendarDateClick = (dateStr: string) => {
