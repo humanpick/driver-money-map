@@ -118,6 +118,7 @@ interface DraftDeposit {
   tempId: string;
   selected: boolean;
   platform: string;
+  strictPlatform?: boolean;
   date: string;
   amount: number;
   description: string;
@@ -225,6 +226,17 @@ const normalizePlatformName = (p: string): string => {
   if (s.includes('카카오')) return '카카오T';
   if (s.includes('티맵') || s.includes('tmap')) return '티맵';
   return p || '미지정';
+};
+
+// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환 (없으면 null)
+const detectPlatformFromFileName = (fileName: string): string | null => {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.includes('로지') || lower.includes('logi')) return '로지';
+  if (lower.includes('아이콘') || lower.includes('icon')) return '아이콘';
+  if (lower.includes('오픈마일') || lower.includes('openmile')) return '오픈마일';
+  if (lower.includes('카카오') || lower.includes('kakao')) return '카카오T';
+  if (lower.includes('티맵') || lower.includes('tmap')) return '티맵';
+  return null;
 };
 
 const formatComma = (val: string | number) => {
@@ -351,11 +363,8 @@ const processExcelFileDirect = async (
     const directExpenses: DraftExpense[] = [];
     const directDeposits: DraftDeposit[] = [];
     const directSkipped: SkippedRow[] = [];
-    const defaultPlatform = file.name.includes('아이콘')
-      ? '아이콘'
-      : file.name.includes('오픈마일')
-      ? '오픈마일'
-      : '로지';
+    const explicitFilePlatform = detectPlatformFromFileName(file.name);
+    const defaultPlatform = explicitFilePlatform || '로지';
 
     dataRows.forEach((row, rIdx) => {
       const dateStr = parseExcelDate(dateColIdx !== -1 ? row[dateColIdx] : '', today);
@@ -372,7 +381,12 @@ const processExcelFileDirect = async (
       const isDeposit = typeVal.includes('선입금') || typeVal.includes('입금') || typeVal.startsWith('(+)');
       const isWithdraw = typeVal.includes('선출금') || typeVal.includes('출금') || typeVal.startsWith('(-)');
       const desc = noteVal || typeVal;
-      const rowPlatform = OPENMILE_SIGNATURE_PATTERN.test(desc) ? '오픈마일' : defaultPlatform;
+      // 파일명에 어플명이 명시된 경우 해당 어플로 고정
+      const rowPlatform = explicitFilePlatform
+        ? explicitFilePlatform
+        : OPENMILE_SIGNATURE_PATTERN.test(desc)
+        ? '오픈마일'
+        : defaultPlatform;
 
       if (numAmt === 0) {
         directSkipped.push({
@@ -413,6 +427,7 @@ const processExcelFileDirect = async (
           tempId: `xl_dep_${Date.now()}_${fIdx}_${rIdx}`,
           selected: false,
           platform: rowPlatform,
+          strictPlatform: Boolean(explicitFilePlatform),
           date: dateStr,
           amount: numAmt,
           description: desc,
@@ -668,10 +683,6 @@ export default function UniversalSmartUpload({
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
-  // 입금 매칭 드롭다운 필터 모드:
-  // 'PLATFORM_7D': 입금일 ±7일 이내 + 같은 어플 (주유·대납은 ±7일 이내 전체)
-  // 'ALL_7D': 입금일 ±7일 이내 모든 어플
-  // 'ALL_TIME': 전체 기간
   const [matchScopeMode, setMatchScopeMode] = useState<'PLATFORM_7D' | 'ALL_7D' | 'ALL_TIME'>(
     'PLATFORM_7D'
   );
@@ -849,7 +860,12 @@ export default function UniversalSmartUpload({
         }
         if (matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform) {
           const tPf = normalizePlatformName(t.platform);
-          if (tPf !== '미지정' && tPf !== depPf) return false;
+          // 파일명에서 로지 등 어플이 확정된 경우(strictPlatform)에는 정확히 해당 어플만 매칭
+          if (dep.strictPlatform) {
+            if (tPf !== depPf) return false;
+          } else {
+            if (tPf !== '미지정' && tPf !== depPf) return false;
+          }
         }
         return true;
       })
@@ -863,7 +879,6 @@ export default function UniversalSmartUpload({
         }
         if (matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform) {
           const tPf = normalizePlatformName(t.platform);
-          // 주유·대납 단독 건은 보통 플랫폼이 '미지정'이므로 허용, 다른 어플이 명시된 경우만 제외
           if (tPf !== '미지정' && tPf !== depPf) return false;
         }
         return true;
@@ -1026,6 +1041,7 @@ export default function UniversalSmartUpload({
     try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
+        const explicitFilePlatform = detectPlatformFromFileName(file.name);
         const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
         let slices: Array<{ base64: string; mimeType: string }> = [];
 
@@ -1087,7 +1103,11 @@ export default function UniversalSmartUpload({
                 typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
                   ? raw.date
                   : today;
-              const platform = PLATFORMS.includes(raw.platform) ? raw.platform : '로지';
+              const platform = explicitFilePlatform
+                ? explicitFilePlatform
+                : PLATFORMS.includes(raw.platform)
+                ? raw.platform
+                : '로지';
               const dep = String(raw.departure || '').trim();
               const dst = String(raw.destination || '').trim();
               const startTime = String(raw.startTime || '').trim();
@@ -1262,11 +1282,13 @@ export default function UniversalSmartUpload({
               const description = String(entry.description || '').trim();
               const isOpenmileRow =
                 isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description);
-              const platform = normalizePlatformName(
-                isOpenmileRow
-                  ? '오픈마일'
-                  : String(entry.platform || d.ledgerPlatform || '아이콘')
-              );
+              const platform = explicitFilePlatform
+                ? explicitFilePlatform
+                : normalizePlatformName(
+                    isOpenmileRow
+                      ? '오픈마일'
+                      : String(entry.platform || d.ledgerPlatform || '아이콘')
+                  );
               const date =
                 typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
                   ? entry.date
@@ -1328,6 +1350,7 @@ export default function UniversalSmartUpload({
                   tempId: `uni_dep_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   selected: false,
                   platform,
+                  strictPlatform: Boolean(explicitFilePlatform),
                   date,
                   amount,
                   description,
@@ -1860,7 +1883,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  입금 매칭에서는 해당 어플 + 입금일 ±7일 이내 항목만 탁송 운임과 주유·대납비로 구분해 보여줍니다.
+                  파일명에 어플명(로지·아이콘·오픈마일 등)이 있으면 해당 어플의 ±7일 이내 내역만 추려서 보여줍니다.
                 </p>
               </div>
               <button
@@ -2466,7 +2489,7 @@ export default function UniversalSmartUpload({
 
                       const scopeLabel =
                         matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform
-                          ? `${depPf} · ±7일 이내`
+                          ? `${depPf} 전용 · ±7일 이내`
                           : matchScopeMode !== 'ALL_TIME'
                           ? '±7일 이내'
                           : '전체 기간';
@@ -2503,7 +2526,11 @@ export default function UniversalSmartUpload({
                                   setDeposits((prev) =>
                                     prev.map((d) =>
                                       d.tempId === dep.tempId
-                                        ? { ...d, platform: e.target.value }
+                                        ? {
+                                            ...d,
+                                            platform: e.target.value,
+                                            strictPlatform: PLATFORMS.includes(e.target.value),
+                                          }
                                         : d
                                     )
                                   )
@@ -2519,6 +2546,11 @@ export default function UniversalSmartUpload({
                                 <option value="은행">은행</option>
                                 <option value="미지정">미지정</option>
                               </select>
+                              {dep.strictPlatform && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35 text-[10px] font-extrabold">
+                                  파일명 확정
+                                </span>
+                              )}
                               <span className="text-xs font-bold text-slate-200">{dep.date}</span>
                               {dep.senderName && (
                                 <span className="px-2 py-0.5 rounded bg-[#8B5CF6]/20 text-[#C4B5FD] text-[10px] font-bold">
