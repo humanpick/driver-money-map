@@ -4919,11 +4919,22 @@ return (
             {claimMonthFilter !== 'ALL' && claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
           </h3>
           <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
-            캘린더에서 날짜를 누르면 해당 일자의 운행·주유 내역이 일별로 묶여서 바로 열립니다.
+            각 항목 우측의 수정·삭제 버튼으로 바로 정리할 수 있으며, 실수로 삭제해도 상단에서 즉시 복구됩니다.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {lastDeletedRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={handleUndoDelete}
+              className="px-3 py-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/45 text-indigo-300 border border-indigo-400/50 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer animate-pulse shadow-[0_0_12px_rgba(99,102,241,0.35)]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              삭제 되돌리기 ({lastDeletedRecords.length}건)
+            </button>
+          )}
+
           <div className="flex rounded-xl overflow-hidden border border-[#8B5CF6]/40 bg-[#0B1120] p-0.5">
             <button
               type="button"
@@ -5148,11 +5159,11 @@ return (
                           >
                             {isStandaloneExp ? (
                               <div className="flex justify-between items-center gap-2">
-                                <span className="text-amber-300 font-bold flex items-center gap-1">
+                                <span className="text-amber-300 font-bold flex items-center gap-1 min-w-0 truncate">
                                   <Fuel className="w-3.5 h-3.5 shrink-0" />
-                                  {r.departure || '대납 주유비'}
+                                  <span className="truncate">{r.departure || '대납 주유비'}</span>
                                 </span>
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex items-center gap-1 shrink-0">
                                   <span
                                     className={
                                       r.isExpensePaid
@@ -5182,6 +5193,14 @@ return (
                                   >
                                     <Edit2 className="w-3 h-3" />
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSingleRecord(r.id)}
+                                    className="p-1 rounded bg-white/10 hover:bg-[#EC4899]/25 text-slate-300 hover:text-[#EC4899] cursor-pointer"
+                                    title="항목 삭제 (상단에서 되돌리기 가능)"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
                                 </div>
                               </div>
                             ) : (
@@ -5190,7 +5209,7 @@ return (
                                   <span className="text-white font-bold leading-snug">
                                     {idx + 1}. {r.departure} → {r.destination}
                                   </span>
-                                  <div className="flex items-center gap-1.5 shrink-0">
+                                  <div className="flex items-center gap-1 shrink-0">
                                     <span
                                       className={
                                         r.isGrossPaid
@@ -5219,6 +5238,14 @@ return (
                                       title="항목 수정"
                                     >
                                       <Edit2 className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSingleRecord(r.id)}
+                                      className="p-1 rounded bg-white/10 hover:bg-[#EC4899]/25 text-slate-300 hover:text-[#EC4899] cursor-pointer"
+                                      title="항목 삭제 (상단에서 되돌리기 가능)"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
                                     </button>
                                   </div>
                                 </div>
@@ -5529,8 +5556,6 @@ return (
     </div>
   );
 })()}
-
-{activeTab === 'expense' && (
 
 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 fade-in-text">
 
