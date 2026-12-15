@@ -189,13 +189,16 @@ const CANCELLED_DISPATCH_PATTERN =
   /^취소\b|\b취소\b|오더\s*취소|배차\s*취소|운행\s*취소|예약\s*취소|접수\s*취소|승인\s*취소|환불/i;
 
 const OPENMILE_SIGNATURE_PATTERN =
-  /(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금|현대인증중고차|헤이딜러|우리금융캐피탈|롯데오토케어/;
+  /(운행완료|기사배정|산재보험차감|고용보험차감|원천징수\s*차감)\s*-\s*\d{2,3}[가-힣]\d{4}|포인트출금|총\s*운행\s*수|총\s*운행\s*요금/;
 
 const LOGI_SIGNATURE_PATTERN =
-  /잔액이동\/콜마너|전일오더정산|마일\s*선입금충전\s*오더|자동스케줄-보험료|오더번호\s*\d{6,}/;
+  /잔액이동\/콜마너|전일오더정산|마일\s*선입금충전\s*오더|자동스케줄-보험료|오더번호\s*\d{6,}|일별수입.*월별수입.*입출금내역/;
 
 const ICON_SIGNATURE_PATTERN =
-  /완후\)탁\)|톨포\]|적요\)/;
+  /완후\)탁\)|톨포\]|적요\)|출발지\/도착지\s*검색/;
+
+const BANK_STATEMENT_SIGNATURE_PATTERN =
+  /거래내역조회|입출금내역조회|계좌거래내역|잔액\s*[0-9,]+원?|기업은행|국민은행|신한은행|우리은행|하나은행|농협|새마을금고|카카오뱅크|토스뱅크/;
 
 const TAX_CATEGORIES = [
   { value: '대중교통', label: '대중교통 (KTX·버스·지하철·택시)' },
@@ -229,6 +232,7 @@ const getDiffDaysAbs = (dateA: string, dateB: string): number => {
 
 const normalizePlatformName = (p: string): string => {
   const s = (p || '').replace(/\s+/g, '').toLowerCase();
+  if (s === '은행' || s.includes('bank') || s.includes('계좌')) return '은행';
   if (s.includes('오픈마일') || s.includes('openmile')) return '오픈마일';
   if (s.includes('아이콘') || s.includes('icon')) return '아이콘';
   if (s.includes('로지') || s.includes('logi')) return '로지';
@@ -250,7 +254,11 @@ const detectPlatformFromFileName = (fileName: string): string | null => {
   return null;
 };
 
-const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
+// 스샷 컬러 + 배경 밝기 분석:
+// 은행 거래내역서(밝은 배경 + 파란 글자)는 오픈마일(어두운 배경 + 짙은 블루 UI)로 오인식하지 않도록 구분
+const detectPlatformByImageColor = (
+  img: HTMLImageElement
+): { platform: string | null; isLightBackground: boolean } => {
   try {
     const sampleW = 180;
     const scale = Math.min(1, sampleW / img.width);
@@ -260,13 +268,17 @@ const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
+    if (!ctx) return { platform: null, isLightBackground: false };
     ctx.drawImage(img, 0, 0, w, h);
 
     const data = ctx.getImageData(0, 0, w, h).data;
+    const totalPixels = w * h;
+    let lightPixels = 0;
+    let darkPixels = 0;
     let limeGreenScore = 0;
     let mustardAmberScore = 0;
-    let royalBlueScore = 0;
+    let openmileBlueScore = 0;
+
     const topLimitY = Math.floor(h * 0.35);
 
     for (let y = 0; y < h; y++) {
@@ -276,29 +288,49 @@ const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
         const r = data[idx];
         const g = data[idx + 1];
         const b = data[idx + 2];
+        const brightness = (r + g + b) / 3;
 
+        if (brightness >= 210) lightPixels++;
+        if (brightness <= 65) darkPixels++;
+
+        // 1) 로지 연녹색
         if (g >= 180 && r >= 110 && r <= 205 && b <= 115 && g - r >= 25 && g - b >= 95) {
           limeGreenScore += weight;
         }
+
+        // 2) 아이콘 황토/머스타드 앰버
         if (r >= 205 && g >= 135 && g <= 210 && b <= 80 && r - g >= 30 && g - b >= 85) {
           mustardAmberScore += weight;
         }
+
+        // 3) 오픈마일 블루 (어두운 화면/버튼 위의 짙은 블루 영역 위주)
         if (b >= 155 && r <= 75 && g >= 65 && g <= 170 && b - r >= 105 && b - g >= 30) {
-          royalBlueScore += weight;
+          openmileBlueScore += weight;
         }
       }
     }
 
-    const minThreshold = w * h * 0.012;
-    const maxScore = Math.max(limeGreenScore, mustardAmberScore, royalBlueScore);
-    if (maxScore < minThreshold) return null;
+    const isLightBackground = lightPixels / totalPixels >= 0.55 && darkPixels / totalPixels < 0.25;
+    const minThreshold = totalPixels * 0.012;
 
-    if (maxScore === limeGreenScore) return '로지';
-    if (maxScore === mustardAmberScore) return '아이콘';
-    if (maxScore === royalBlueScore) return '오픈마일';
-    return null;
+    if (limeGreenScore >= minThreshold && limeGreenScore >= mustardAmberScore) {
+      if (!isLightBackground || limeGreenScore > openmileBlueScore * 1.5) {
+        return { platform: '로지', isLightBackground };
+      }
+    }
+
+    if (mustardAmberScore >= minThreshold && mustardAmberScore > limeGreenScore) {
+      return { platform: '아이콘', isLightBackground };
+    }
+
+    // 밝은 배경(은행 계좌 거래내역 등)에서 파란 글씨만 있는 경우는 오픈마일로 오인식하지 않음
+    if (!isLightBackground && openmileBlueScore >= minThreshold * 1.4) {
+      return { platform: '오픈마일', isLightBackground };
+    }
+
+    return { platform: null, isLightBackground };
   } catch {
-    return null;
+    return { platform: null, isLightBackground: false };
   }
 };
 
@@ -686,13 +718,17 @@ const prepareUniversalSlices = (
 ): Promise<{
   slices: Array<{ base64: string; mimeType: string }>;
   detectedColorPlatform: string | null;
+  isLightBackground: boolean;
 }> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const detectedColorPlatform = detectPlatformByImageColor(img);
+        const colorInfo = detectPlatformByImageColor(img);
+        const detectedColorPlatform = colorInfo.platform;
+        const isLightBackground = colorInfo.isLightBackground;
+
         const scale = Math.min(1, maxWidth / img.width);
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
@@ -715,6 +751,7 @@ const prepareUniversalSlices = (
           resolve({
             slices: [{ base64: dataUrl, mimeType: 'image/jpeg' }],
             detectedColorPlatform,
+            isLightBackground,
           });
           return;
         }
@@ -767,7 +804,7 @@ const prepareUniversalSlices = (
           if (y + drawBodyH >= targetH) break;
           y += Math.max(120, bodySliceH - overlap);
         }
-        resolve({ slices, detectedColorPlatform });
+        resolve({ slices, detectedColorPlatform, isLightBackground });
       };
       img.onerror = () => reject(new Error('이미지 로드 실패'));
       img.src = String(reader.result || '');
@@ -953,9 +990,12 @@ export default function UniversalSmartUpload({
     [virtualRecords]
   );
 
+  // 은행 계좌 입금(`은행`)은 특정 앱으로 제한하지 않고 ±7일 이내 전체 미수금(운임+주유/대납)을 보여줌
+  // 앱 스샷/파일로 앱이 확정된 경우에만 해당 앱 + ±7일 이내로 좁혀 보여줌
   const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
     const depPf = normalizePlatformName(dep.platform);
-    const hasSpecificPlatform = depPf !== '미지정' && depPf !== '은행' && depPf !== '공통';
+    const isBankAccount = depPf === '은행' || depPf === '미지정' || depPf === '공통';
+    const hasSpecificPlatform = !isBankAccount && PLATFORMS.includes(depPf);
 
     const sortByRelevance = (a: UnpaidTicket, b: UnpaidTicket) => {
       const aExact = a.amount === dep.amount ? 0 : 1;
@@ -1157,6 +1197,7 @@ export default function UniversalSmartUpload({
         const file = files[fIdx];
         const explicitFilePlatform = detectPlatformFromFileName(file.name);
         let detectedColorPlatform: string | null = null;
+        let isLightBackground = false;
         const isExcel = /\.(xlsx|xls|csv)$/i.test(file.name);
         let slices: Array<{ base64: string; mimeType: string }> = [];
 
@@ -1175,6 +1216,7 @@ export default function UniversalSmartUpload({
             const prepared = await prepareUniversalSlices(file);
             slices = prepared.slices;
             detectedColorPlatform = prepared.detectedColorPlatform;
+            isLightBackground = prepared.isLightBackground;
           }
         } catch (err: any) {
           errors.push(`${file.name}: ${err?.message || '파일 처리 실패'}`);
@@ -1192,7 +1234,7 @@ export default function UniversalSmartUpload({
               : files.length > 1
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
               : lockedPlatform
-              ? `[${lockedPlatform}] 컬러 인식 · AI 분석 중...`
+              ? `[${lockedPlatform}] 화면 인식 · AI 분석 중...`
               : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
           );
 
@@ -1218,6 +1260,17 @@ export default function UniversalSmartUpload({
             }
 
             const d = json.data || {};
+            const combinedScreenText = `${String(d.ledgerPlatform || '')} ${JSON.stringify(
+              d.ledgerEntries || []
+            )} ${JSON.stringify(d.dispatches || [])}`;
+            const isBankStatementScreen =
+              BANK_STATEMENT_SIGNATURE_PATTERN.test(combinedScreenText) ||
+              (isLightBackground &&
+                Array.isArray(d.ledgerEntries) &&
+                d.ledgerEntries.length > 0 &&
+                !OPENMILE_SIGNATURE_PATTERN.test(combinedScreenText) &&
+                !LOGI_SIGNATURE_PATTERN.test(combinedScreenText) &&
+                !ICON_SIGNATURE_PATTERN.test(combinedScreenText));
 
             // 1) 운행 일지 수집
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
@@ -1264,7 +1317,6 @@ export default function UniversalSmartUpload({
               }
 
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
-              // 오픈마일은 99% 마일리지 즉시 충전이므로 등록 시 바로 입금 완료(true) 처리
               const isOpenmileAutoPaid = platform === '오픈마일';
 
               const depKey = normPlace(dep);
@@ -1423,21 +1475,24 @@ export default function UniversalSmartUpload({
             // 3) 마일리지·은행 입출금 내역 수집
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
-              lockedPlatform === '오픈마일' ||
-              d.ledgerPlatform === '오픈마일' ||
-              rawLedger.some((e: any) =>
-                OPENMILE_SIGNATURE_PATTERN.test(String(e?.description || ''))
-              );
+              !isBankStatementScreen &&
+              (lockedPlatform === '오픈마일' ||
+                d.ledgerPlatform === '오픈마일' ||
+                rawLedger.some((e: any) =>
+                  OPENMILE_SIGNATURE_PATTERN.test(String(e?.description || ''))
+                ));
             const isLogiScreen =
-              lockedPlatform === '로지' ||
-              rawLedger.some((e: any) =>
-                LOGI_SIGNATURE_PATTERN.test(String(e?.description || ''))
-              );
+              !isBankStatementScreen &&
+              (lockedPlatform === '로지' ||
+                rawLedger.some((e: any) =>
+                  LOGI_SIGNATURE_PATTERN.test(String(e?.description || ''))
+                ));
             const isIconScreen =
-              lockedPlatform === '아이콘' ||
-              rawLedger.some((e: any) =>
-                ICON_SIGNATURE_PATTERN.test(String(e?.description || ''))
-              );
+              !isBankStatementScreen &&
+              (lockedPlatform === '아이콘' ||
+                rawLedger.some((e: any) =>
+                  ICON_SIGNATURE_PATTERN.test(String(e?.description || ''))
+                ));
 
             rawLedger.forEach((entry: any, idx: number) => {
               const description = String(entry.description || '').trim();
@@ -1462,7 +1517,9 @@ export default function UniversalSmartUpload({
               const senderName = String(entry.senderName || '').trim();
               const normDesc = description.replace(/\s+/g, '');
 
-              const resolvedPlatform = lockedPlatform
+              const resolvedPlatform = isBankStatementScreen
+                ? '은행'
+                : lockedPlatform
                 ? lockedPlatform
                 : isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description)
                 ? '오픈마일'
@@ -1470,14 +1527,15 @@ export default function UniversalSmartUpload({
                 ? '로지'
                 : isIconScreen || ICON_SIGNATURE_PATTERN.test(description)
                 ? '아이콘'
-                : normalizePlatformName(String(entry.platform || d.ledgerPlatform || '로지'));
+                : normalizePlatformName(String(entry.platform || d.ledgerPlatform || '은행'));
 
               const isStrict = Boolean(
-                lockedPlatform ||
-                  isOpenmileScreen ||
-                  isLogiScreen ||
-                  isIconScreen ||
-                  PLATFORMS.includes(resolvedPlatform)
+                !isBankStatementScreen &&
+                  (lockedPlatform ||
+                    isOpenmileScreen ||
+                    isLogiScreen ||
+                    isIconScreen ||
+                    PLATFORMS.includes(resolvedPlatform))
               );
 
               const dedupKey =
@@ -1736,7 +1794,6 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // STEP 1-A: 신규 탁송 운행 일지 DB 저장 (오픈마일은 등록 시 바로 입금 완료 처리)
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -2079,7 +2136,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  오픈마일 운행 일지는 등록 시 바로 입금 완료 처리되며, 취소 오더는 자동 제외됩니다.
+                  은행 거래내역서는 파란 글씨여도 오픈마일로 오인식하지 않으며, ±7일 이내 미수금 전체를 보여줍니다.
                 </p>
               </div>
               <button
@@ -2556,7 +2613,7 @@ export default function UniversalSmartUpload({
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        🎯 같은 어플 + ±7일 이내
+                        🎯 앱별/은행 + ±7일 이내
                       </button>
                       <button
                         type="button"
@@ -2567,7 +2624,7 @@ export default function UniversalSmartUpload({
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        📅 모든 어플 ±7일 이내
+                        📅 모든 앱 ±7일 이내
                       </button>
                       <button
                         type="button"
@@ -2695,7 +2752,7 @@ export default function UniversalSmartUpload({
                         matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform
                           ? `${depPf} 전용 · ±7일 이내`
                           : matchScopeMode !== 'ALL_TIME'
-                          ? '±7일 이내'
+                          ? '은행/전체 · ±7일 이내'
                           : '전체 기간';
 
                       return (
@@ -2740,14 +2797,14 @@ export default function UniversalSmartUpload({
                                   )
                                 }
                                 className="px-2 py-0.5 rounded text-[11px] font-bold"
-                                title="입금 어플 변경"
+                                title="입금 출처(은행/앱) 변경"
                               >
+                                <option value="은행">은행</option>
                                 {PLATFORMS.map((p) => (
                                   <option key={p} value={p}>
                                     {p}
                                   </option>
                                 ))}
-                                <option value="은행">은행</option>
                                 <option value="미지정">미지정</option>
                               </select>
                               {dep.strictPlatform && (
