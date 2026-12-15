@@ -1157,6 +1157,31 @@ export default function UniversalSmartUpload({
     setQuickAdvances((prev) => prev.filter((q) => q.id !== id));
   };
 
+  // 바깥 영역 클릭으로 창이 실수로 닫히지 않고, 명시적 닫기 시 미저장 항목 안내
+  const handleSafeCloseModal = () => {
+    if (saving) return;
+    const hasUnsaved =
+      dispatches.length > 0 ||
+      expenses.length > 0 ||
+      quickAdvances.length > 0 ||
+      deposits.length > 0;
+    if (
+      hasUnsaved &&
+      !window.confirm(
+        `아직 저장·매칭하지 않은 내역이 남아 있습니다.\n(일지 ${dispatches.length}건 · 경비 ${expenses.length}건 · 미매칭 입금 ${deposits.length}건)\n정말 창을 닫으시겠습니까?`
+      )
+    ) {
+      return;
+    }
+    setModalOpen(false);
+    setDispatches([]);
+    setExpenses([]);
+    setQuickAdvances([]);
+    setDeposits([]);
+    setSkipped([]);
+    setOpenmileCashAlerts([]);
+  };
+
   const matchedDepositsList = deposits.filter((d) => d.targets.length > 0);
   const allMatchedDepositsSelected =
     matchedDepositsList.length > 0 && matchedDepositsList.every((d) => d.selected);
@@ -1197,7 +1222,6 @@ export default function UniversalSmartUpload({
     const seenLedgerKeys = new Set<string>();
     const errors: string[] = [];
 
-    // 오픈마일 포인트 내역에서 현금결제(수수료 차감만 있고 +운행완료 입금이 없는 차량번호) 색출용 맵
     const openmileAssignFees = new Map<
       string,
       { date: string; plate: string; feeDeducted: number; estimatedGross: number }
@@ -1329,7 +1353,6 @@ export default function UniversalSmartUpload({
               }
 
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
-              // 현금결제 미수금 누락 방지를 위해 일지 등록 시 기본 미입금(false) 유지
               const isCashPaid = false;
 
               const depKey = normPlace(dep);
@@ -1357,7 +1380,7 @@ export default function UniversalSmartUpload({
                 return Boolean(sameDep || sameDst);
               });
 
-              const existsInBatch = collectedDispatches.some((c) => {
+              const existsInBatch = [...dispatches, ...collectedDispatches].some((c) => {
                 if (c.date !== date || toNumber(c.grossAmount) !== gross || gross <= 0) return false;
                 if (startTime && c.startTime === startTime) return true;
                 return Boolean(
@@ -1558,7 +1581,6 @@ export default function UniversalSmartUpload({
               if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
               seenLedgerKeys.add(dedupKey);
 
-              // 오픈마일 포인트 내역에서 차량번호별 기사배정(-수수료) vs 운행완료(+마일리지입금) 기록
               if (resolvedPlatform === '오픈마일') {
                 const plate = extractPlateNumber(description);
                 if (plate) {
@@ -1569,7 +1591,7 @@ export default function UniversalSmartUpload({
                       date,
                       plate,
                       feeDeducted: feeAbs,
-                      estimatedGross: Math.round(feeAbs * 5), // 20% 수수료 역산 추정 운임
+                      estimatedGross: Math.round(feeAbs * 5),
                     });
                   } else if (normDesc.includes('운행완료') && signedAmt > 0) {
                     openmilePointPaidSet.add(key);
@@ -1656,7 +1678,6 @@ export default function UniversalSmartUpload({
         }
       }
 
-      // 기사배정(-수수료)만 있고 +운행완료 입금이 없는 오픈마일 건 = 현금결제 건 자동 색출
       const detectedCashAlerts: OpenmileCashAlert[] = [];
       openmileAssignFees.forEach((info, key) => {
         if (openmilePointPaidSet.has(key)) return;
@@ -1681,7 +1702,6 @@ export default function UniversalSmartUpload({
             : undefined,
         });
 
-        // 같은 배치 내 오픈마일 일지가 있으면 현금결제 주의 배지 부착 및 미입금 유지
         collectedDispatches.forEach((disp) => {
           if (
             disp.platform === '오픈마일' &&
@@ -1710,18 +1730,20 @@ export default function UniversalSmartUpload({
         return;
       }
 
-      setOpenmileCashAlerts(detectedCashAlerts);
-      setQuickAdvances([]);
+      // 기존에 모달에 열려 있던 미매칭/미저장 데이터를 덮어쓰지 않고 뒤에 누적
+      setOpenmileCashAlerts((prev) => [...prev, ...detectedCashAlerts]);
       setMatchScopeMode('PLATFORM_7D');
-      setDispatches(collectedDispatches);
-      setExpenses(collectedExpenses);
-      setDeposits(collectedDeposits);
-      setSkipped(collectedSkipped);
+      setDispatches((prev) => [...prev, ...collectedDispatches]);
+      setExpenses((prev) => [...prev, ...collectedExpenses]);
+      setDeposits((prev) => [...prev, ...collectedDeposits]);
+      setSkipped((prev) => [...prev, ...collectedSkipped]);
 
-      if (collectedDispatches.length > 0) setActiveTab('dispatches');
-      else if (collectedDeposits.length > 0) setActiveTab('deposits');
-      else if (collectedExpenses.length > 0) setActiveTab('expenses');
-      else setActiveTab('skipped');
+      if (!modalOpen) {
+        if (collectedDispatches.length > 0) setActiveTab('dispatches');
+        else if (collectedDeposits.length > 0) setActiveTab('deposits');
+        else if (collectedExpenses.length > 0) setActiveTab('expenses');
+        else setActiveTab('skipped');
+      }
 
       setModalOpen(true);
 
@@ -1734,7 +1756,6 @@ export default function UniversalSmartUpload({
     }
   };
 
-  // 기존 DB에 '입금완료'로 잘못 잡혀 있는 오픈마일 현금결제 건을 즉시 '미수금(미입금)'으로 되돌리기
   const handleMarkExistingRecordUnpaid = async (recordId: string, plate: string) => {
     const { error } = await supabase
       .from('driving_records')
@@ -1877,6 +1898,7 @@ export default function UniversalSmartUpload({
     quickAdvances.length +
     selectedDeposits.length;
 
+  // 일지·경비·주유비 및 매칭된 입금 건은 DB에 즉시 저장하고, 아직 매칭되지 않은 입금 건들은 창에 그대로 유지
   const handleSaveAllSequentially = async () => {
     if (saving) return;
     if (totalActions === 0) {
@@ -1892,7 +1914,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // STEP 1-A: 운행 일지 등록 (현금결제 누락 방지를 위해 기본 미입금, 3번 매칭 시 완납 처리)
+      // STEP 1-A: 운행 일지 등록
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -2182,17 +2204,42 @@ export default function UniversalSmartUpload({
         addedExpenses,
       });
 
-      setModalOpen(false);
-      setDispatches([]);
-      setExpenses([]);
-      setQuickAdvances([]);
-      setDeposits([]);
-      setSkipped([]);
-      setOpenmileCashAlerts([]);
+      // 이미 DB에 저장 완료된 일지·경비·매칭완료 입금만 목록에서 제거하고, 아직 매칭 안 된 입금은 창에 그대로 보존
+      const savedDispatchIds = new globalThis.Set(selectedDispatches.map((d) => d.tempId));
+      const savedExpenseIds = new globalThis.Set([
+        ...selectedSelfExpenses.map((e) => e.tempId),
+        ...selectedAdvanceExpenses.map((e) => e.tempId),
+      ]);
+      const savedDepositIds = new globalThis.Set(selectedDeposits.map((d) => d.tempId));
 
-      alert(
-        `통합 장부 반영 완료!\n• 운행 일지 등록: ${selectedDispatches.length}건\n• 본인 경비 등록: ${selectedSelfExpenses.length}건\n• 대납 주유비 별도 등록: ${standaloneItems.length}건\n• 수동입금매칭 완료: ${settledCount}건`
+      const remainingDispatches = dispatches.filter((d) => !savedDispatchIds.has(d.tempId));
+      const remainingExpenses = expenses.filter(
+        (e) => !savedExpenseIds.has(e.tempId) && !e.selected
       );
+      const remainingDeposits = deposits.filter((d) => !savedDepositIds.has(d.tempId));
+
+      setDispatches(remainingDispatches);
+      setExpenses(remainingExpenses);
+      setQuickAdvances([]);
+      setDeposits(remainingDeposits);
+
+      if (remainingDeposits.length > 0) {
+        setActiveTab('deposits');
+        alert(
+          `1차 저장 완료! (일지 ${selectedDispatches.length}건 · 경비/주유 ${
+            selectedSelfExpenses.length + standaloneItems.length
+          }건 · 입금매칭 ${settledCount}건 반영)\n\n` +
+            `📌 아직 매칭하지 않은 입금 내역 ${remainingDeposits.length}건이 창에 남아 있습니다.\n` +
+            `이어서 매칭하거나 [+ 스샷 추가 업로드]로 다른 자료를 더 올릴 수 있습니다.`
+        );
+      } else {
+        setModalOpen(false);
+        setSkipped([]);
+        setOpenmileCashAlerts([]);
+        alert(
+          `통합 장부 반영 완료!\n• 운행 일지 등록: ${selectedDispatches.length}건\n• 본인 경비 등록: ${selectedSelfExpenses.length}건\n• 대납 주유비 별도 등록: ${standaloneItems.length}건\n• 수동입금매칭 완료: ${settledCount}건`
+        );
+      }
     } catch (err: any) {
       alert('통합 저장 중 오류: ' + (err?.message || '알 수 없는 오류'));
     } finally {
@@ -2224,14 +2271,8 @@ export default function UniversalSmartUpload({
       </button>
 
       {modalOpen && (
-        <div
-          className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-sm"
-          onClick={() => !saving && setModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-5xl glass-card rounded-2xl p-4 sm:p-6 shadow-2xl relative max-h-[92vh] flex flex-col border border-[#8B5CF6]/50"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-sm">
+          <div className="w-full max-w-5xl glass-card rounded-2xl p-4 sm:p-6 shadow-2xl relative max-h-[92vh] flex flex-col border border-[#8B5CF6]/50">
             <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
@@ -2239,14 +2280,15 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  오픈마일 포인트에서 &apos;기사배정&apos;만 있고 &apos;+운행완료&apos; 입금이 빠진 현금결제 건을 자동으로 찾아냅니다.
+                  일지·경비를 먼저 저장해도 미매칭 입금 건은 창에 그대로 남아 이어서 매칭할 수 있습니다. (창 밖 클릭 닫힘 방지 적용)
                 </p>
               </div>
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => setModalOpen(false)}
+                onClick={handleSafeCloseModal}
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
+                title="닫기"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2363,7 +2405,7 @@ export default function UniversalSmartUpload({
               <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
                 {dispatches.length === 0 ? (
                   <div className="text-center py-10 text-slate-400 text-xs">
-                    이번 업로드에서 인식된 운행 일지가 없습니다.
+                    대기 중인 운행 일지가 없습니다.
                   </div>
                 ) : (
                   dispatches.map((item, idx) => (
@@ -2583,7 +2625,7 @@ export default function UniversalSmartUpload({
                 <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
                   {displayedExpenses.length === 0 ? (
                     <div className="text-center py-10 text-slate-400 text-xs">
-                      이번 업로드에서 인식된 경비·공제 내역이 없습니다.
+                      대기 중인 경비·공제 내역이 없습니다.
                     </div>
                   ) : (
                     displayedExpenses.map((item) => (
@@ -2891,7 +2933,7 @@ export default function UniversalSmartUpload({
                 <div className="overflow-y-auto pr-1 space-y-2.5 flex-1">
                   {deposits.length === 0 ? (
                     <div className="text-center py-10 text-slate-400 text-xs">
-                      이번 업로드에서 인식된 입금 내역이 없습니다.
+                      대기 중인 입금 내역이 없습니다.
                     </div>
                   ) : (
                     deposits.map((dep) => {
@@ -3105,15 +3147,15 @@ export default function UniversalSmartUpload({
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <PlusCircle className="w-4 h-4" /> 스샷 다시 올리기
+                <PlusCircle className="w-4 h-4" /> 스샷·자료 추가 업로드
               </button>
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => setModalOpen(false)}
+                onClick={handleSafeCloseModal}
                 className="px-4 py-2.5 bg-[#0B1120] border border-white/15 hover:bg-white/10 text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
               >
-                취소
+                닫기
               </button>
               <button
                 type="button"
@@ -3124,7 +3166,7 @@ export default function UniversalSmartUpload({
                 <CheckCircle2 className="w-4 h-4" />
                 {saving
                   ? '일지 → 경비 → 수동입금 순서대로 저장 중...'
-                  : `한 번에 저장 (일지 ${selectedDispatches.length} · 경비/별도주유 ${
+                  : `선택 항목 저장 (일지 ${selectedDispatches.length} · 경비/별도주유 ${
                       selectedSelfExpenses.length + selectedAdvanceExpenses.length + quickAdvances.length
                     } · 수동입금 ${selectedDeposits.length})`}
               </button>
