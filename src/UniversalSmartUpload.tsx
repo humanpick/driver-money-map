@@ -209,6 +209,14 @@ const getTodayKST = () => {
   return kst.toISOString().split('T')[0];
 };
 
+const getDiffDaysAbs = (dateA: string, dateB: string): number => {
+  if (!dateA || !dateB) return 9999;
+  const msA = new Date(`${dateA}T00:00:00`).getTime();
+  const msB = new Date(`${dateB}T00:00:00`).getTime();
+  if (!Number.isFinite(msA) || !Number.isFinite(msB)) return 9999;
+  return Math.abs(Math.round((msA - msB) / 86400000));
+};
+
 const formatComma = (val: string | number) => {
   if (val === '' || val === null || val === undefined) return '';
   const numStr = String(val).replace(/[^0-9]/g, '');
@@ -650,6 +658,9 @@ export default function UniversalSmartUpload({
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
+  // 입금 매칭 드롭다운 필터: 기본값 true(입금일 기준 ±7일 이내만 표시)
+  const [restrictToOneWeek, setRestrictToOneWeek] = useState<boolean>(true);
+
   const [quickAdvances, setQuickAdvances] = useState<QuickAdvanceEntry[]>([]);
   const [quickDate, setQuickDate] = useState<string>(() => getTodayKST());
   const [quickMerchant, setQuickMerchant] = useState<string>('');
@@ -757,7 +768,7 @@ export default function UniversalSmartUpload({
     const list: UnpaidTicket[] = [];
     vRecords.forEach((r) => {
       const expAmt = r.fuelAmount + r.extraExpenseAmount;
-      const prefix = r.isSeparateAdvance ? '⛽[주유·대납별도] ' : r.isNew ? '🆕 ' : '';
+      const newTag = r.isNew ? '🆕 ' : '';
       if (!r.isGrossPaid && r.grossAmount > 0) {
         list.push({
           ticketKey: `${r.id}::GROSS`,
@@ -769,7 +780,7 @@ export default function UniversalSmartUpload({
           destination: r.destination,
           memo: r.memo,
           amount: r.grossAmount,
-          label: `${prefix}[${r.date}] ${r.departure}→${r.destination} · 운임 ${r.grossAmount.toLocaleString()}원`,
+          label: `${newTag}[${r.date}] ${r.departure}→${r.destination} (${r.platform}) · ${r.grossAmount.toLocaleString()}원`,
         });
       }
       if (!r.isExpensePaid && expAmt > 0) {
@@ -783,7 +794,7 @@ export default function UniversalSmartUpload({
           destination: r.destination,
           memo: r.memo,
           amount: expAmt,
-          label: `${prefix}[${r.date}] ${r.departure} · 대납(주유/경비) ${expAmt.toLocaleString()}원`,
+          label: `${newTag}[${r.date}] ${r.departure} · ${expAmt.toLocaleString()}원`,
         });
       }
     });
@@ -799,6 +810,35 @@ export default function UniversalSmartUpload({
     () => buildUnpaidTickets(virtualRecords),
     [virtualRecords]
   );
+
+  // 각 입금 건(dep)별로 ±7일 이내(또는 전체) 필터링 + 금액 일치 우선 정렬 + 탁송비/주유비 분리
+  const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
+    const scoped = unpaidTicketOptions.filter((t) => {
+      if (!restrictToOneWeek) return true;
+      return getDiffDaysAbs(dep.date, t.date) <= 7;
+    });
+
+    const sortByRelevance = (a: UnpaidTicket, b: UnpaidTicket) => {
+      const aExact = a.amount === dep.amount ? 0 : 1;
+      const bExact = b.amount === dep.amount ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      const aDiff = getDiffDaysAbs(dep.date, a.date);
+      const bDiff = getDiffDaysAbs(dep.date, b.date);
+      if (aDiff !== bDiff) return aDiff - bDiff;
+      return (b.date || '').localeCompare(a.date || '');
+    };
+
+    const grossTickets = scoped.filter((t) => t.kind === 'GROSS').sort(sortByRelevance);
+    const expenseTickets = scoped.filter((t) => t.kind === 'EXPENSE').sort(sortByRelevance);
+    const exactMatchCount = scoped.filter((t) => t.amount === dep.amount).length;
+
+    return {
+      grossTickets,
+      expenseTickets,
+      totalCount: scoped.length,
+      exactMatchCount,
+    };
+  };
 
   const displayedExpenses = useMemo(() => {
     if (!groupDeductions) return expenses;
@@ -995,7 +1035,7 @@ export default function UniversalSmartUpload({
 
             const d = json.data || {};
 
-            // 1) 운행 일지 수집 (자동 입금완료 처리 금지 · 무조건 미입금으로 등록 후 수동 확인)
+            // 1) 운행 일지 수집 (무조건 미입금으로 등록 후 수동 확인)
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
@@ -1275,6 +1315,7 @@ export default function UniversalSmartUpload({
       }
 
       setQuickAdvances([]);
+      setRestrictToOneWeek(true);
       setDispatches(collectedDispatches);
       setExpenses(collectedExpenses);
       setDeposits(collectedDeposits);
@@ -1352,12 +1393,13 @@ export default function UniversalSmartUpload({
           (t) => t.recordId === ticket.recordId && (t.kind === ticket.kind || t.kind === 'BOTH')
         );
         if (exists) return d;
+        const kindTag = ticket.kind === 'GROSS' ? '🚗운임' : '⛽주유/대납';
         const nextTargets: MatchTarget[] = [
           ...d.targets,
           {
             recordId: ticket.recordId,
             kind: ticket.kind,
-            label: ticket.label,
+            label: `${kindTag} · ${ticket.label}`,
             expectedAmount: ticket.amount,
           },
         ];
@@ -1367,7 +1409,7 @@ export default function UniversalSmartUpload({
           targets: nextTargets,
           matchBadge:
             nextTargets.length > 1
-              ? `수동 묶음 선택 (${nextTargets.length}건)`
+              ? `수동 선택 (${nextTargets.length}건)`
               : '수동 매칭 완료',
           matchType: 'MANUAL',
         };
@@ -1388,7 +1430,7 @@ export default function UniversalSmartUpload({
             nextTargets.length === 0
               ? '수동 선택 대기'
               : nextTargets.length > 1
-              ? `수동 묶음 선택 (${nextTargets.length}건)`
+              ? `수동 선택 (${nextTargets.length}건)`
               : '수동 매칭 완료',
           matchType: nextTargets.length === 0 ? 'UNMATCHED' : 'MANUAL',
         };
@@ -1427,7 +1469,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // STEP 1-A: 신규 탁송 운행 일지 DB 저장 (주유비 합산 없이 순수 탁송 일지로 저장)
+      // STEP 1-A: 신규 탁송 운행 일지 DB 저장
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1510,7 +1552,7 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 1-B: 모든 대납 주유비·경비는 탁송 일지와 합치지 않고 무조건 해당 날짜 일지에 별도 단독 건으로 등록
+      // STEP 1-B: 모든 대납 주유비·경비는 탁송 일지와 합치지 않고 해당 날짜 일지에 별도 단독 건으로 등록
       const standaloneItems: Array<{
         tempId: string;
         date: string;
@@ -1771,7 +1813,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  모든 운행 일지는 미입금 상태로 등록되며, 입금 처리는 직접 선택하실 때만 반영됩니다.
+                  입금 매칭에서는 입금일 기준 ±7일 이내 항목을 탁송 운임과 주유·대납비로 구분해 보여줍니다.
                 </p>
               </div>
               <button
@@ -2211,7 +2253,7 @@ export default function UniversalSmartUpload({
               </>
             )}
 
-            {/* ================= TAB 3: 100% 수동 입금 매칭 ================= */}
+            {/* ================= TAB 3: 수동 입금 매칭 (±7일 필터 + 탁송비/주유비 분리) ================= */}
             {activeTab === 'deposits' && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2 text-xs">
@@ -2229,9 +2271,31 @@ export default function UniversalSmartUpload({
                         </span>
                       </label>
                     )}
-                    <span className="text-slate-300">
-                      미수금 티켓 <strong className="text-white">{unpaidTicketOptions.length}개</strong> (자동 매칭 없음 · 직접 선택)
-                    </span>
+
+                    <div className="flex rounded-lg overflow-hidden border border-[#38BDF8]/40 bg-black/40 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setRestrictToOneWeek(true)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition-all ${
+                          restrictToOneWeek
+                            ? 'bg-[#38BDF8] text-[#0B1120]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        📅 입금일 ±7일 이내만
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRestrictToOneWeek(false)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition-all ${
+                          !restrictToOneWeek
+                            ? 'bg-[#38BDF8] text-[#0B1120]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        전체 기간 ({unpaidTicketOptions.length}건)
+                      </button>
+                    </div>
                   </div>
 
                   {selectedDeposits.length > 0 && (
@@ -2333,6 +2397,12 @@ export default function UniversalSmartUpload({
                       const matched = dep.targets.length > 0;
                       const sumExpected = dep.targets.reduce((s, t) => s + t.expectedAmount, 0);
                       const diff = matched ? dep.amount - sumExpected : 0;
+                      const {
+                        grossTickets,
+                        expenseTickets,
+                        totalCount,
+                        exactMatchCount,
+                      } = getCategorizedTicketsForDeposit(dep);
 
                       return (
                         <div
@@ -2373,6 +2443,11 @@ export default function UniversalSmartUpload({
                             </div>
 
                             <div className="flex items-center gap-2">
+                              {exactMatchCount > 0 && !matched && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-extrabold">
+                                  ✨ 동일금액 후보 {exactMatchCount}건
+                                </span>
+                              )}
                               <span className="text-sm font-extrabold text-[#38BDF8]">
                                 +{dep.amount.toLocaleString()}원
                               </span>
@@ -2420,13 +2495,34 @@ export default function UniversalSmartUpload({
                             className="w-full px-2.5 py-1.5 rounded-lg text-xs"
                           >
                             <option value="">
-                              + 매칭할 미수금 티켓 수동 선택하기 (운임·별도 주유비 중 직접 선택)
+                              {totalCount === 0
+                                ? restrictToOneWeek
+                                  ? `⚠️ ${dep.date} 기준 ±7일 이내 미수금 없음 (상단 '전체 기간'으로 전환 가능)`
+                                  : '⚠️ 선택 가능한 미수금 티켓이 없습니다'
+                                : `+ 매칭할 미수금 선택 (${restrictToOneWeek ? '±7일 이내' : '전체'} · 운임 ${grossTickets.length}건 / 주유·대납 ${expenseTickets.length}건)`}
                             </option>
-                            {unpaidTicketOptions.map((opt) => (
-                              <option key={opt.ticketKey} value={opt.ticketKey}>
-                                {opt.label}
-                              </option>
-                            ))}
+
+                            {grossTickets.length > 0 && (
+                              <optgroup label={`🚗 미입금 탁송 운임 (${grossTickets.length}건)`}>
+                                {grossTickets.map((opt) => (
+                                  <option key={opt.ticketKey} value={opt.ticketKey}>
+                                    {opt.amount === dep.amount ? '✨ [금액일치] ' : ''}
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+
+                            {expenseTickets.length > 0 && (
+                              <optgroup label={`⛽ 미입금 주유·대납비 (${expenseTickets.length}건)`}>
+                                {expenseTickets.map((opt) => (
+                                  <option key={opt.ticketKey} value={opt.ticketKey}>
+                                    {opt.amount === dep.amount ? '✨ [금액일치] ' : ''}
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
                         </div>
                       );
