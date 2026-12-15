@@ -759,6 +759,27 @@ const [visibleClaimCount, setVisibleClaimCount] = useState<number>(30);
 const [claimFilter, setClaimFilter] = useState<'ALL' | 'D5' | 'FUEL_ONLY'>('ALL');
 const [claimMonthFilter, setClaimMonthFilter] = useState<string>('ALL');
 const [claimGroupByDate, setClaimGroupByDate] = useState<boolean>(true);
+const [claimGroupByDate, setClaimGroupByDate] = useState<boolean>(true);
+const [claimDateFilter, setClaimDateFilter] = useState<string>('ALL');
+
+const handleCalendarDateClick = (dateStr: string) => {
+  setNewDate(dateStr);
+  const hasUnpaidOnDate = records.some(
+    (r) =>
+      r.date === dateStr &&
+      (!r.isGrossPaid ||
+        (!r.isExpensePaid &&
+          ((Number(r.fuelAmount) || 0) > 0 || (Number(r.extraExpenseAmount) || 0) > 0)))
+  );
+  if (hasUnpaidOnDate) {
+    setClaimMonthFilter(dateStr.slice(0, 7));
+    setClaimDateFilter(dateStr);
+    setClaimFilter('ALL');
+    setClaimGroupByDate(true);
+    setActiveTab('claims');
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
 
 const handleBulkToggleDatePaid = async (
   dateRecords: typeof records,
@@ -3937,8 +3958,8 @@ return (
 
 <button onClick={() => setActiveTab('records')} className={`py-2.5 px-2 text-center rounded-xl text-xs font-bold cursor-pointer transition-all ${activeTab === 'records' ? 'hp-primary-btn shadow-[0_2px_10px_rgba(139,92,246,0.4)]' : 'bg-white/5 text-slate-300 hover:text-white'}`}>운행 일지</button>
 
-<button onClick={() => setActiveTab('claims')} className={`py-2.5 px-2 text-center rounded-xl text-xs font-bold cursor-pointer relative transition-all ${activeTab === 'claims' ? 'hp-primary-btn shadow-[0_2px_10px_rgba(139,92,246,0.4)]' : 'bg-white/5 text-slate-300 hover:text-white'}`}>청구 관리 {unpaidRecords.length > 0 && <span className="ml-1 px-1.5 py-0.2 rounded-full bg-[#EC4899] text-white text-[9px] font-extrabold">{unpaidRecords.length}</span>}</button>
-
+<button onClick={() => { setClaimDateFilter('ALL'); setClaimMonthFilter('ALL'); setClaimGroupByDate(true); setActiveTab('claims'); }} className={`py-2.5 px-2 text-center rounded-xl text-xs font-bold cursor-pointer relative transition-all ${activeTab === 'claims' ? 'hp-primary-btn shadow-[0_2px_10px_rgba(139,92,246,0.4)]' : 'bg-white/5 text-slate-300 hover:text-white'}`}>청구 관리 {unpaidRecords.length > 0 && <span className="ml-1 px-1.5 py-0.2 rounded-full bg-[#EC4899] text-white text-[9px] font-extrabold">{unpaidRecords.length}</span>}</button>
+  
 <button onClick={() => setActiveTab('expense')} className={`py-2.5 px-2 text-center rounded-xl text-xs font-bold cursor-pointer transition-all ${activeTab === 'expense' ? 'hp-primary-btn shadow-[0_2px_10px_rgba(139,92,246,0.4)]' : 'bg-white/5 text-slate-300 hover:text-white'}`}>경비 장부</button>
 
 <button onClick={() => setActiveTab('analytics')} className={`py-2.5 px-2 text-center rounded-xl text-xs font-bold cursor-pointer transition-all ${activeTab === 'analytics' ? 'hp-primary-btn shadow-[0_2px_10px_rgba(139,92,246,0.4)]' : 'bg-white/5 text-slate-300 hover:text-white'}`}>통계 요약</button>
@@ -4366,7 +4387,7 @@ className="w-28 px-2 py-1 rounded text-xs text-right"
 
 {/* 캘린더 영역 */}
 
-<div className="lg:col-span-2 glass-card rounded-xl p-4 sm:p-5 shadow-lg flex flex-col h-auto md:h-[750px]">
+<div className="lg:col-span-2 glass-card rounded-xl p-4 sm:p-5 shadow-lg flex flex-col h-fit">
 
 <div className="flex flex-col gap-3 mb-4 border-b border-white/10 pb-4 shrink-0">
 
@@ -4448,7 +4469,7 @@ return (
 
 key={dateStr}
 
-onClick={() => { setNewDate(dateStr); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+onClick={() => handleCalendarDateClick(dateStr)}
 
 className={`rounded-xl border p-3 transition-colors cursor-pointer ${isToday ? 'bg-[#8B5CF6]/15 border-[#8B5CF6]/50' : 'bg-[#0B1120] border-white/10 hover:border-white/20'}`}
 
@@ -4508,7 +4529,11 @@ className={`rounded-xl border p-3 transition-colors cursor-pointer ${isToday ? '
 
 const isChecked = selectedRecordIds.includes(r.id);
 
-const hasExpense = r.fuelAmount > 0 || r.extraExpenseAmount > 0;
+const expAmt = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+
+const isStandaloneAdvance = (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+
+const hasExpense = expAmt > 0;
 
 const isFullyPaid = r.isGrossPaid && (!hasExpense || r.isExpensePaid);
 
@@ -4522,7 +4547,7 @@ key={r.id}
 
 onClick={(e) => { e.stopPropagation(); setActionRecordId(r.id); }}
 
-className={`p-3 rounded-lg border flex items-center justify-between gap-2 transition-all ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : 'bg-white/[0.03] border-white/10'}`}
+className={`p-3 rounded-lg border flex items-center justify-between gap-2 transition-all ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : isStandaloneAdvance ? 'bg-amber-500/10 border-amber-400/30' : 'bg-white/[0.03] border-white/10'}`}
 
 >
 
@@ -4546,15 +4571,19 @@ className="w-4 h-4 text-[#8B5CF6] rounded bg-[#0B1120] border-white/20 cursor-po
 
 <div className="flex items-center gap-1.5">
 
-<span className="px-1.5 py-0.5 rounded bg-[#8B5CF6]/20 text-[#38BDF8] text-[9px] font-bold shrink-0">{r.platform || '미지정'}</span>
+<span className="px-1.5 py-0.5 rounded bg-[#8B5CF6]/20 text-[#38BDF8] text-[9px] font-bold shrink-0">{isStandaloneAdvance ? '대납주유' : (r.platform || '미지정')}</span>
 
-<span className="text-xs font-extrabold text-white truncate">{r.departure} ➔ {r.destination}</span>
+<span className={`text-xs font-extrabold truncate ${isStandaloneAdvance ? 'text-amber-300' : 'text-white'}`}>
+
+{isStandaloneAdvance ? `⛽ ${r.departure || '주유/대납'}` : `${r.departure} ➔ ${r.destination}`}
+
+</span>
 
 </div>
 
-<div className="text-[11px] text-[#38BDF8] font-bold mt-0.5">
+<div className={`text-[11px] font-bold mt-0.5 ${isStandaloneAdvance ? 'text-amber-300' : 'text-[#38BDF8]'}`}>
 
-{r.grossAmount.toLocaleString()}원
+{isStandaloneAdvance ? `대납 ${expAmt.toLocaleString()}원` : `${r.grossAmount.toLocaleString()}원`}
 
 {r.startTime && r.startTime !== '-' && <span className="text-slate-400 font-normal ml-1.5">({r.startTime}~{r.endTime})</span>}
 
@@ -4602,15 +4631,15 @@ className="w-4 h-4 text-[#8B5CF6] rounded bg-[#0B1120] border-white/20 cursor-po
 
 {/* PC/태블릿 전용: 7열 월간 캘린더 */}
 
-<div className="hidden md:flex flex-1 min-h-0 overflow-y-auto scrollbar-hide rounded-xl border border-white/10 bg-[#0B1120] flex-col">
+<div className="hidden md:flex rounded-xl border border-white/10 bg-[#0B1120] flex-col overflow-hidden">
 
-<div className="grid grid-cols-7 border-b border-white/10 shrink-0 sticky top-0 bg-[#0B1120] z-10">
+<div className="grid grid-cols-7 border-b border-white/10 shrink-0 bg-[#0B1120]">
 
 {['일', '월', '화', '수', '목', '금', '토'].map((day, i) => ( <div key={day} className={`p-2 text-center text-xs font-bold ${i === 0 ? 'text-[#EC4899]' : i === 6 ? 'text-[#38BDF8]' : 'text-slate-400'}`}>{day}</div> ))}
 
 </div>
 
-<div className="grid grid-cols-7 auto-rows-fr flex-1">
+<div className="grid grid-cols-7">
 
 {calendarDaysArray.map((dateStr, idx) => {
 
@@ -4618,15 +4647,19 @@ if (!dateStr) return <div key={`empty-${idx}`} className="border-b border-r bord
 
 const dayRecords = records.filter(r => r.date === dateStr);
 
+const dayNetSum = dayRecords.reduce((sum, r) => sum + (Number(r.netAmount) || 0), 0);
+
+const dayExpSum = dayRecords.reduce((sum, r) => sum + (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0), 0);
+
 const isToday = dateStr === getTodayKST(); const dateNum = parseInt(dateStr.split('-')[2]);
 
 return (
 
 <div key={dateStr}
 
-onClick={() => { setNewDate(dateStr); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+onClick={() => handleCalendarDateClick(dateStr)}
 
-className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[90px] transition-colors hover:bg-white/10 cursor-pointer ${isToday ? 'bg-[#8B5CF6]/10' : ''}`}>
+className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[64px] transition-colors hover:bg-white/10 cursor-pointer ${isToday ? 'bg-[#8B5CF6]/10' : ''}`}>
 
 <div className="flex items-center justify-between mb-1.5">
 
@@ -4656,15 +4689,17 @@ className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[90px] tr
 
 const isChecked = selectedRecordIds.includes(r.id);
 
-const hasExpense = r.fuelAmount > 0 || r.extraExpenseAmount > 0;
+const expAmt = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+
+const isStandaloneAdvance = (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+
+const hasExpense = expAmt > 0;
 
 const isFullyPaid = r.isGrossPaid && (!hasExpense || r.isExpensePaid);
 
-
-
 return (
 
-<div key={r.id} onClick={(e) => { e.stopPropagation(); setActionRecordId(r.id); }} className={`relative group p-1.5 rounded-md border flex flex-col gap-1 transition-all cursor-pointer ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : 'bg-black/40 border-white/10 hover:border-[#8B5CF6]/50'}`}>
+<div key={r.id} onClick={(e) => { e.stopPropagation(); setActionRecordId(r.id); }} className={`relative group p-1.5 rounded-md border flex flex-col gap-1 transition-all cursor-pointer ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : isStandaloneAdvance ? 'bg-amber-500/10 border-amber-400/30 hover:border-amber-400' : 'bg-black/40 border-white/10 hover:border-[#8B5CF6]/50'}`}>
 
 <div className="flex items-start gap-1">
 
@@ -4674,7 +4709,11 @@ return (
 
 <div className="flex items-center justify-between">
 
-<div className="text-[10px] font-extrabold text-white truncate">{r.departure.substring(0, 2)}➔{r.destination.substring(0, 4)}</div>
+<div className={`text-[10px] font-extrabold truncate ${isStandaloneAdvance ? 'text-amber-300' : 'text-white'}`}>
+
+{isStandaloneAdvance ? `⛽ ${r.departure || '주유/대납'}` : `${r.departure.substring(0, 2)}➔${r.destination.substring(0, 4)}`}
+
+</div>
 
 {isFullyPaid ? <span className="text-[9px] text-emerald-400 font-bold ml-1 shrink-0">완료</span> : <span className="text-[9px] text-[#EC4899] font-bold ml-1 shrink-0">미수</span>}
 
@@ -4682,9 +4721,21 @@ return (
 
 <div className="flex items-center justify-between mt-0.5">
 
-<span className="text-[8px] text-slate-400 truncate">{r.platform || '미지정'}{r.memo ? ' 📝' : ''}</span>
+<span className="text-[8px] text-slate-400 truncate">
+
+{isStandaloneAdvance ? '대납주유' : `${r.platform || '미지정'}${r.memo ? ' 📝' : ''}`}
+
+</span>
+
+{isStandaloneAdvance ? (
+
+<span className="text-[9px] text-amber-300 font-extrabold shrink-0">{expAmt.toLocaleString()}원</span>
+
+) : (
 
 <span className="text-[9px] text-[#38BDF8] font-bold shrink-0">{r.grossAmount.toLocaleString()}원</span>
+
+)}
 
 </div>
 
@@ -4699,6 +4750,38 @@ return (
 })}
 
 </div>
+
+{dayRecords.length > 0 && (
+
+<div className="mt-auto pt-1.5 border-t border-white/10 flex flex-col gap-0.5 text-[9px] leading-tight">
+
+{dayNetSum > 0 && (
+
+<div className="flex items-center justify-between">
+
+<span className="text-slate-400 font-semibold">일계</span>
+
+<span className="text-[#38BDF8] font-extrabold">{dayNetSum.toLocaleString()}원</span>
+
+</div>
+
+)}
+
+{dayExpSum > 0 && (
+
+<div className="flex items-center justify-between">
+
+<span className="text-amber-300/80 font-semibold">대납</span>
+
+<span className="text-amber-300 font-bold">{dayExpSum.toLocaleString()}원</span>
+
+</div>
+
+)}
+
+</div>
+
+)}
 
 </div>
 
@@ -4740,10 +4823,15 @@ return (
       ? enrichedClaims
       : enrichedClaims.filter((c) => String(c.record.date || '').startsWith(claimMonthFilter));
 
-  const urgentCount = monthScopedClaims.filter((c) => c.trafficLevel === 'red').length;
-  const fuelOnlyCount = monthScopedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
+  const dateScopedClaims =
+    claimDateFilter && claimDateFilter !== 'ALL'
+      ? monthScopedClaims.filter((c) => c.record.date === claimDateFilter)
+      : monthScopedClaims;
 
-  const filteredClaims = monthScopedClaims.filter((c) => {
+  const urgentCount = dateScopedClaims.filter((c) => c.trafficLevel === 'red').length;
+  const fuelOnlyCount = dateScopedClaims.filter((c) => c.isFuelOnlyUnpaid).length;
+
+  const filteredClaims = dateScopedClaims.filter((c) => {
     if (claimFilter === 'D5') return c.trafficLevel === 'red';
     if (claimFilter === 'FUEL_ONLY') return c.isFuelOnlyUnpaid;
     return true;
@@ -4832,7 +4920,7 @@ return (
             {claimMonthFilter !== 'ALL' && claimMonthFilter !== 'all' ? ` / 전체 ${unpaidRecords.length}건` : ''})
           </h3>
           <p className="text-[11px] text-[#38BDF8] font-medium mt-1 ml-6">
-            같은 날짜의 모든 운행 일지와 주유비를 한 장의 카드로 묶어서 한 번에 정산·입금확인할 수 있습니다.
+            캘린더에서 날짜를 누르면 해당 일자의 운행·주유 내역이 일별로 묶여서 바로 열립니다.
           </p>
         </div>
 
@@ -4847,7 +4935,7 @@ return (
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              📅 날짜별 묶음 ({groupedByDateList.length}일)
+              📅 일별 묶음 ({groupedByDateList.length}일)
             </button>
             <button
               type="button"
@@ -4863,20 +4951,44 @@ return (
           </div>
 
           <span className="text-xs font-bold text-[#EC4899] bg-[#EC4899]/10 px-3 py-1.5 rounded-lg border border-[#EC4899]/30 text-center">
-            {claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
+            {claimDateFilter !== 'ALL'
+              ? `${claimDateFilter} 미수금 ${displayedUnpaidAmount.toLocaleString()}원`
+              : claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
               ? `총 미수금 ${totalUnpaidAmount.toLocaleString()}원`
               : `${claimMonthFilter} 미수금 ${displayedUnpaidAmount.toLocaleString()}원`}
           </span>
         </div>
       </div>
 
+      {claimDateFilter !== 'ALL' && (
+        <div className="mb-3 px-3.5 py-2 rounded-xl bg-[#38BDF8]/15 border border-[#38BDF8]/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-white font-extrabold">
+            <span>📅 선택된 운행일자:</span>
+            <span className="px-2 py-0.5 rounded bg-[#38BDF8] text-[#0B1120] font-mono">
+              {claimDateFilter}
+            </span>
+            <span className="text-slate-300 font-normal">({filteredClaims.length}건)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setClaimDateFilter('ALL')}
+            className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[#38BDF8] font-extrabold cursor-pointer transition-colors"
+          >
+            전체 날짜 보기 ✕
+          </button>
+        </div>
+      )}
+
       {unpaidRecords.length > 0 && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3 border-b border-white/10">
           <button
             type="button"
-            onClick={() => setClaimMonthFilter('ALL')}
+            onClick={() => {
+              setClaimMonthFilter('ALL');
+              setClaimDateFilter('ALL');
+            }}
             className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition-all cursor-pointer ${
-              claimMonthFilter === 'ALL' || claimMonthFilter === 'all'
+              (claimMonthFilter === 'ALL' || claimMonthFilter === 'all') && claimDateFilter === 'ALL'
                 ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                 : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-white/30'
             }`}
@@ -4889,9 +5001,12 @@ return (
               <button
                 key={ym}
                 type="button"
-                onClick={() => setClaimMonthFilter(ym)}
+                onClick={() => {
+                  setClaimMonthFilter(ym);
+                  setClaimDateFilter('ALL');
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition-all cursor-pointer ${
-                  claimMonthFilter === ym
+                  claimMonthFilter === ym && claimDateFilter === 'ALL'
                     ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                     : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-white/30'
                 }`}
@@ -4915,7 +5030,7 @@ return (
                   : 'bg-[#0B1120] text-slate-300 border-white/10 hover:border-white/30'
               }`}
             >
-              전체 미수 ({monthScopedClaims.length})
+              전체 미수 ({dateScopedClaims.length})
             </button>
             <button
               type="button"
@@ -4984,7 +5099,7 @@ return (
             <div className="col-span-full text-center py-10 text-slate-500 text-xs">
               {unpaidRecords.length === 0
                 ? '현재 미입금 내역이 없습니다.'
-                : '선택한 필터에 해당하는 미수금 내역이 없습니다.'}
+                : '선택한 날짜 또는 필터에 해당하는 미수금 내역이 없습니다.'}
             </div>
           ) : (
             groupedByDateList.map((grp) => {
@@ -5023,7 +5138,7 @@ return (
                       <span className="text-xs font-extrabold text-white font-mono">{grp.date}</span>
                     </div>
 
-                    <div className="space-y-2 my-2 max-h-48 overflow-y-auto pr-1">
+                    <div className="space-y-2 my-2 max-h-60 overflow-y-auto pr-1">
                       {grp.items.map(({ record: r, expAmt }, idx) => {
                         const gAmt = Number(r.grossAmount) || 0;
                         const isStandaloneExp = gAmt === 0 && expAmt > 0;
@@ -5038,7 +5153,7 @@ return (
                                   <Fuel className="w-3.5 h-3.5 shrink-0" />
                                   {r.departure || '대납 주유비'}
                                 </span>
-                                <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-1.5 shrink-0">
                                   <span
                                     className={
                                       r.isExpensePaid
@@ -5048,6 +5163,18 @@ return (
                                   >
                                     {expAmt.toLocaleString()}원
                                   </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleExpensePaid(r.id)}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                      r.isExpensePaid
+                                        ? 'bg-emerald-500/20 text-emerald-400'
+                                        : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                                    }`}
+                                    title="대납 입금확인"
+                                  >
+                                    {r.isExpensePaid ? '완료' : '입금'}
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => handleOpenEditModal(r)}
@@ -5064,7 +5191,7 @@ return (
                                   <span className="text-white font-bold leading-snug">
                                     {idx + 1}. {r.departure} → {r.destination}
                                   </span>
-                                  <div className="flex items-center gap-2 shrink-0">
+                                  <div className="flex items-center gap-1.5 shrink-0">
                                     <span
                                       className={
                                         r.isGrossPaid
@@ -5074,6 +5201,18 @@ return (
                                     >
                                       {gAmt.toLocaleString()}원
                                     </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleGrossPaid(r.id)}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                        r.isGrossPaid
+                                          ? 'bg-emerald-500/20 text-emerald-400'
+                                          : 'bg-[#8B5CF6]/25 text-[#C4B5FD] hover:bg-[#8B5CF6]/40'
+                                      }`}
+                                      title="운임 입금확인"
+                                    >
+                                      {r.isGrossPaid ? '완료' : '입금'}
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => handleOpenEditModal(r)}
@@ -5087,15 +5226,28 @@ return (
                                 {expAmt > 0 && (
                                   <div className="flex justify-between items-center text-[11px] pl-3">
                                     <span className="text-amber-300">└ ⛽ 대납 주유/경비</span>
-                                    <span
-                                      className={
-                                        r.isExpensePaid
-                                          ? 'text-emerald-400 line-through'
-                                          : 'text-amber-300 font-bold'
-                                      }
-                                    >
-                                      +{expAmt.toLocaleString()}원
-                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={
+                                          r.isExpensePaid
+                                            ? 'text-emerald-400 line-through'
+                                            : 'text-amber-300 font-bold'
+                                        }
+                                      >
+                                        +{expAmt.toLocaleString()}원
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleExpensePaid(r.id)}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                          r.isExpensePaid
+                                            ? 'bg-emerald-500/20 text-emerald-400'
+                                            : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                                        }`}
+                                      >
+                                        {r.isExpensePaid ? '완료' : '입금'}
+                                      </button>
+                                    </div>
                                   </div>
                                 )}
                               </>
@@ -7175,9 +7327,9 @@ return (
               </div>
             </div>
             {unpaidRecords.length > 0 && (
-              <button
+            <button
                 type="button"
-                onClick={() => setActiveTab('claims')}
+                onClick={() => { setClaimDateFilter('ALL'); setClaimMonthFilter('ALL'); setClaimGroupByDate(true); setActiveTab('claims'); }}
                 className="w-full sm:w-auto px-4 py-2.5 hp-primary-btn rounded-xl text-xs font-bold cursor-pointer"
               >
                 청구 관리 바로가기
