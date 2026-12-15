@@ -185,7 +185,6 @@ const EVIDENCE_TYPES = ['신용카드', '체크카드', '현금영수증', '세�
 const CANCELLED_EXPENSE_PATTERN =
   /승인\s*취소|결제\s*취소|매출\s*취소|거래\s*취소|전체\s*취소|부분\s*취소|취소\s*완료|취소\s*전표|환불|반품|무효/i;
 
-// 오픈마일 등 운행·정산 내역 내 취소 건 감지 패턴
 const CANCELLED_DISPATCH_PATTERN =
   /^취소\b|\b취소\b|오더\s*취소|배차\s*취소|운행\s*취소|예약\s*취소|접수\s*취소|승인\s*취소|환불/i;
 
@@ -238,7 +237,7 @@ const normalizePlatformName = (p: string): string => {
   return p || '미지정';
 };
 
-// 파일명에서 어플명이 명시되어 있으면 해당 어플을 반환 (카카오톡 자동 저장 파일명 KakaoTalk_ 제외)
+// 카카오톡 자동 저장 파일명(KakaoTalk_)은 제외하고 순수 앱 이름만 검출
 const detectPlatformFromFileName = (fileName: string): string | null => {
   const cleaned = (fileName || '')
     .toLowerCase()
@@ -252,7 +251,7 @@ const detectPlatformFromFileName = (fileName: string): string | null => {
   return null;
 };
 
-// 이미지 상단·본문의 앱 시그니처 컬러를 분석하여 로지(연녹색) / 아이콘(황토색) / 오픈마일(블루) 자동 판별
+// 스샷 컬러 분석: 로지(연녹색) / 아이콘(황토색) / 오픈마일(블루)
 const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
   try {
     const sampleW = 180;
@@ -267,10 +266,9 @@ const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
     ctx.drawImage(img, 0, 0, w, h);
 
     const data = ctx.getImageData(0, 0, w, h).data;
-    let limeGreenScore = 0; // 로지1/로지2: 연녹색/라임 그린 계열
-    let mustardAmberScore = 0; // 아이콘: 연한 황갈색/머스타드 앰버 계열
-    let royalBlueScore = 0; // 오픈마일: 블루/네이비 블루 계열
-
+    let limeGreenScore = 0;
+    let mustardAmberScore = 0;
+    let royalBlueScore = 0;
     const topLimitY = Math.floor(h * 0.35);
 
     for (let y = 0; y < h; y++) {
@@ -281,24 +279,19 @@ const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
         const g = data[idx + 1];
         const b = data[idx + 2];
 
-        // 1) 로지 연녹색 (R: 120~200, G: 185~245, B: 20~110, G가 R·B보다 뚜렷이 높음)
         if (g >= 180 && r >= 110 && r <= 205 && b <= 115 && g - r >= 25 && g - b >= 95) {
           limeGreenScore += weight;
         }
-
-        // 2) 아이콘 황토/머스타드 앰버 (R: 210~255, G: 145~205, B: 0~75, R > G > B)
         if (r >= 205 && g >= 135 && g <= 210 && b <= 80 && r - g >= 30 && g - b >= 85) {
           mustardAmberScore += weight;
         }
-
-        // 3) 오픈마일 로열 블루 / 딥 블루 (B: 150~255, G: 70~165, R: 0~75, B가 R보다 월등히 높음)
         if (b >= 155 && r <= 75 && g >= 65 && g <= 170 && b - r >= 105 && b - g >= 30) {
           royalBlueScore += weight;
         }
       }
     }
 
-    const minThreshold = w * h * 0.012; // 화면의 1.2% 이상 시그니처 컬러가 검출될 때 확정
+    const minThreshold = w * h * 0.012;
     const maxScore = Math.max(limeGreenScore, mustardAmberScore, royalBlueScore);
     if (maxScore < minThreshold) return null;
 
@@ -318,11 +311,49 @@ const formatComma = (val: string | number) => {
   return Number(numStr).toLocaleString('ko-KR');
 };
 
-const toNumber = (val: string | number): number => {
-  if (typeof val === 'number') return val;
+// 나노 단위 금액 파서:
+// - 콤마나 '원'이 있으면 정확히 그 원 단위 숫자 반환
+// - '+' 기호가 붙은 텍스트(예: "+60")는 임의로 60,000원으로 뻥튀기하지 않고 화면 표기 그대로 60 반환
+// - 아이콘 운행요금 축약(`allowShorthandTenThousand = true`일 때만 `1~999` 정수를 만 원 단위로 환산)
+const parseStrictAmount = (
+  val: string | number,
+  options?: { allowShorthandTenThousand?: boolean; hasPlusSign?: boolean }
+): number => {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return 0;
+    const abs = Math.round(Math.abs(val));
+    if (
+      options?.allowShorthandTenThousand &&
+      !options?.hasPlusSign &&
+      abs > 0 &&
+      abs < 1000
+    ) {
+      return abs * 10000;
+    }
+    return abs;
+  }
   if (!val) return 0;
-  return Number(String(val).replace(/[^0-9]/g, '')) || 0;
+  const rawStr = String(val).trim();
+  const hadPlus = options?.hasPlusSign ?? rawStr.includes('+');
+  const hadCommaOrWon = rawStr.includes(',') || rawStr.includes('원');
+  const numStr = rawStr.replace(/[^0-9]/g, '');
+  if (!numStr) return 0;
+  const parsed = Number(numStr) || 0;
+
+  if (
+    options?.allowShorthandTenThousand &&
+    !hadPlus &&
+    !hadCommaOrWon &&
+    parsed > 0 &&
+    parsed < 1000
+  ) {
+    return parsed * 10000;
+  }
+  return parsed;
 };
+
+const toNumber = (val: string | number): number =>
+  parseStrictAmount(val, { allowShorthandTenThousand: false });
 
 const parseExcelDate = (rawVal: any, fallback: string): string => {
   if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
@@ -785,7 +816,6 @@ export default function UniversalSmartUpload({
   const [quickKind, setQuickKind] = useState<'FUEL' | 'EXTRA'>('FUEL');
   const [quickAmount, setQuickAmount] = useState<string>('');
 
-  // 모든 대납 주유비·경비는 탁송 일지와 절대 합치지 않고 각 건마다 별도의 단독 일지 티켓으로 생성
   const buildVirtualRecords = (
     curDispatches: DraftDispatch[],
     curExpenses: DraftExpense[],
@@ -929,7 +959,6 @@ export default function UniversalSmartUpload({
     [virtualRecords]
   );
 
-  // 입금 건별 어플(컬러/파일명 확정) + ±7일 이내 필터링 + 동일금액 우선 정렬 + 탁송비/주유비 분리
   const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
     const depPf = normalizePlatformName(dep.platform);
     const hasSpecificPlatform = depPf !== '미지정' && depPf !== '은행' && depPf !== '공통';
@@ -1158,11 +1187,11 @@ export default function UniversalSmartUpload({
           continue;
         }
 
-        // 이미지 스샷은 시그니처 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일)를 최우선 적용, 엑셀은 파일명 적용
+        // 이미지는 앱 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일) 최우선 적용
         const lockedPlatform = isExcel
           ? explicitFilePlatform
           : detectedColorPlatform || explicitFilePlatform;
-        
+
         for (let sIdx = 0; sIdx < slices.length; sIdx++) {
           setProgressText(
             slices.length > 1
@@ -1170,7 +1199,7 @@ export default function UniversalSmartUpload({
               : files.length > 1
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
               : lockedPlatform
-              ? `[${lockedPlatform}] 화면 인식 · AI 분석 중...`
+              ? `[${lockedPlatform}] 컬러 인식 · AI 분석 중...`
               : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
           );
 
@@ -1197,7 +1226,7 @@ export default function UniversalSmartUpload({
 
             const d = json.data || {};
 
-            // 1) 운행 일지 수집 (취소 오더는 무조건 제외하고 자동 제외 탭으로 보냄)
+            // 1) 운행 일지 수집
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
@@ -1208,11 +1237,25 @@ export default function UniversalSmartUpload({
               const dst = String(raw.destination || '').trim();
               const startTime = String(raw.startTime || '').trim();
               const endTime = String(raw.endTime || '').trim();
-              const gross = toNumber(raw.grossAmount);
               const memo = String(raw.memo || '').trim();
               const rawStatus = String(raw.status || '').trim();
 
-              // 오픈마일 '취소 13:30 ...' 등 취소 상태 오더는 일지에 등록하지 않고 자동 제외
+              const platform = lockedPlatform
+                ? lockedPlatform
+                : OPENMILE_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '오픈마일'
+                : ICON_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '아이콘'
+                : LOGI_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
+                ? '로지'
+                : PLATFORMS.includes(raw.platform)
+                ? raw.platform
+                : '로지';
+
+              const gross = parseStrictAmount(raw.grossAmount, {
+                allowShorthandTenThousand: platform === '아이콘',
+              });
+
               if (
                 Boolean(raw.isCancelled) ||
                 CANCELLED_DISPATCH_PATTERN.test(`${rawStatus} ${memo} ${dep} ${dst}`)
@@ -1226,18 +1269,6 @@ export default function UniversalSmartUpload({
                 });
                 return;
               }
-
-              const platform = lockedPlatform
-                ? lockedPlatform
-                : OPENMILE_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
-                ? '오픈마일'
-                : ICON_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
-                ? '아이콘'
-                : LOGI_SIGNATURE_PATTERN.test(`${dep} ${dst} ${memo}`)
-                ? '로지'
-                : PLATFORMS.includes(raw.platform)
-                ? raw.platform
-                : '로지';
 
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
               const isCashPaid = false;
@@ -1395,7 +1426,8 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집 (컬러·패턴·파일명으로 앱 자동 확정 + 취소 건 제외)
+            // 3) 마일리지·은행 입출금 내역 수집
+            // (+60 등 플러스 부호 표기는 임의 1000배 뻥튀기 없이 원문 수치 그대로 파싱)
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
               lockedPlatform === '오픈마일' ||
@@ -1420,8 +1452,20 @@ export default function UniversalSmartUpload({
                 typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
                   ? entry.date
                   : today;
-              const amount = Number(entry.amount) || 0;
-              const balance = Number(entry.balance) || 0;
+              const rawAmtField = entry.amount;
+              const hadPlus =
+                typeof rawAmtField === 'string' && rawAmtField.trim().startsWith('+');
+              const isNegative =
+                (typeof rawAmtField === 'string' && rawAmtField.trim().startsWith('-')) ||
+                (typeof rawAmtField === 'number' && rawAmtField < 0);
+              const absAmt = parseStrictAmount(rawAmtField, {
+                allowShorthandTenThousand: false,
+                hasPlusSign: hadPlus,
+              });
+              const signedAmt = isNegative ? -absAmt : absAmt;
+              const balance = parseStrictAmount(entry.balance, {
+                allowShorthandTenThousand: false,
+              });
               const senderName = String(entry.senderName || '').trim();
               const normDesc = description.replace(/\s+/g, '');
 
@@ -1445,8 +1489,8 @@ export default function UniversalSmartUpload({
 
               const dedupKey =
                 balance > 0
-                  ? `${resolvedPlatform}|${date}|${amount}|${balance}|${normDesc}`
-                  : `${resolvedPlatform}|${date}|${amount}|${normDesc}|${senderName}|${sIdx}`;
+                  ? `${resolvedPlatform}|${date}|${signedAmt}|${balance}|${normDesc}`
+                  : `${resolvedPlatform}|${date}|${signedAmt}|${normDesc}|${senderName}|${sIdx}`;
               if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
               seenLedgerKeys.add(dedupKey);
 
@@ -1454,7 +1498,7 @@ export default function UniversalSmartUpload({
                 collectedSkipped.push({
                   tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   date,
-                  amount,
+                  amount: signedAmt,
                   description: senderName ? `${senderName} (${description})` : description,
                   reason: '취소 오더/내역 자동 제외',
                 });
@@ -1471,15 +1515,14 @@ export default function UniversalSmartUpload({
                 collectedSkipped.push({
                   tempId: `uni_skip_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   date,
-                  amount,
+                  amount: signedAmt,
                   description: senderName ? `${senderName} (${description})` : description,
-                  reason: getSkipReason(description, amount),
+                  reason: getSkipReason(description, signedAmt),
                 });
                 return;
               }
 
-              if (entry.kind === 'EXPENSE_DEDUCTION' && amount < 0) {
-                const absAmt = Math.abs(amount);
+              if (entry.kind === 'EXPENSE_DEDUCTION' && signedAmt < 0) {
                 const category = TAX_CATEGORIES.some((c) => c.value === entry.expenseCategory)
                   ? entry.expenseCategory
                   : '기타';
@@ -1503,14 +1546,14 @@ export default function UniversalSmartUpload({
                 return;
               }
 
-              if (amount > 0) {
+              if (signedAmt > 0) {
                 collectedDeposits.push({
                   tempId: `uni_dep_${Date.now()}_${fIdx}_${sIdx}_${idx}`,
                   selected: false,
                   platform: resolvedPlatform,
                   strictPlatform: isStrict,
                   date,
-                  amount,
+                  amount: signedAmt,
                   description,
                   senderName,
                   kind:
@@ -1697,7 +1740,6 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // STEP 1-A: 신규 탁송 운행 일지 DB 저장
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1780,7 +1822,6 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 1-B: 모든 대납 주유비·경비는 탁송 일지와 합치지 않고 해당 날짜 일지에 별도 단독 건으로 등록
       const standaloneItems: Array<{
         tempId: string;
         date: string;
@@ -1884,7 +1925,6 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 2: 본인 경비·공제 DB 일괄 저장
       if (selectedSelfExpenses.length > 0) {
         const expPayloads = selectedSelfExpenses.map((e, idx) => {
           const cleanM = e.merchant.trim() || e.category;
@@ -1926,7 +1966,6 @@ export default function UniversalSmartUpload({
         });
       }
 
-      // STEP 3: 수동 매칭된 입금 건만 DB 완납 업데이트
       const settleByRealId = new Map<
         string,
         { isGrossPaid?: boolean; isExpensePaid?: boolean; paidAt: string }
@@ -2041,7 +2080,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  로지(연녹색)·아이콘(황토색)·오픈마일(블루) 컬러를 자동 인식하며, 취소 오더는 자동 제외됩니다.
+                  +60 등 부호 금액은 임의 만 원 환산 없이 원문 그대로 읽으며, 앱 컬러·±7일 기준으로 수동 매칭합니다.
                 </p>
               </div>
               <button
@@ -2481,7 +2520,7 @@ export default function UniversalSmartUpload({
               </>
             )}
 
-            {/* ================= TAB 3: 수동 입금 매칭 (어플별 + ±7일 이내 + 탁송비/주유비 분리) ================= */}
+            {/* ================= TAB 3: 수동 입금 매칭 ================= */}
             {activeTab === 'deposits' && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2 text-xs">
