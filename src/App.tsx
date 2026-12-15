@@ -3523,6 +3523,8 @@ className="w-4 h-4 text-[#8B5CF6] rounded bg-[#0B1120] border-white/20 cursor-po
 if (!dateStr) return <div key={`empty-${idx}`} className="border-b border-r border-white/5 bg-white/[0.01]"></div>;
 
 const dayRecords = records.filter(r => r.date === dateStr);
+const dayNetSum = dayRecords.reduce((sum, r) => sum + (Number(r.netAmount) || 0), 0);
+const dayExpSum = dayRecords.reduce((sum, r) => sum + (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0), 0);
 
 const isToday = dateStr === getTodayKST(); const dateNum = parseInt(dateStr.split('-')[2]);
 
@@ -3561,16 +3563,14 @@ className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[64px] tr
 {dayRecords.map(r => {
 
 const isChecked = selectedRecordIds.includes(r.id);
-
-const hasExpense = r.fuelAmount > 0 || r.extraExpenseAmount > 0;
-
+const expAmt = (Number(r.fuelAmount) || 0) + (Number(r.extraExpenseAmount) || 0);
+const isStandaloneAdvance = (Number(r.grossAmount) || 0) === 0 && expAmt > 0;
+const hasExpense = expAmt > 0;
 const isFullyPaid = r.isGrossPaid && (!hasExpense || r.isExpensePaid);
-
-
 
 return (
 
-<div key={r.id} onClick={(e) => { e.stopPropagation(); setActionRecordId(r.id); }} className={`relative group p-1.5 rounded-md border flex flex-col gap-1 transition-all cursor-pointer ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : 'bg-black/40 border-white/10 hover:border-[#8B5CF6]/50'}`}>
+<div key={r.id} onClick={(e) => { e.stopPropagation(); setActionRecordId(r.id); }} className={`relative group p-1.5 rounded-md border flex flex-col gap-1 transition-all cursor-pointer ${isChecked ? 'bg-[#8B5CF6]/20 border-[#8B5CF6]/50' : isStandaloneAdvance ? 'bg-amber-500/10 border-amber-400/30 hover:border-amber-400' : 'bg-black/40 border-white/10 hover:border-[#8B5CF6]/50'}`}>
 
 <div className="flex items-start gap-1">
 
@@ -3580,7 +3580,9 @@ return (
 
 <div className="flex items-center justify-between">
 
-<div className="text-[10px] font-extrabold text-white truncate">{r.departure.substring(0, 2)}➔{r.destination.substring(0, 4)}</div>
+<div className={`text-[10px] font-extrabold truncate ${isStandaloneAdvance ? 'text-amber-300' : 'text-white'}`}>
+{isStandaloneAdvance ? `⛽ ${r.departure || '주유/대납'}` : `${r.departure.substring(0, 2)}➔${r.destination.substring(0, 4)}`}
+</div>
 
 {isFullyPaid ? <span className="text-[9px] text-emerald-400 font-bold ml-1 shrink-0">완료</span> : <span className="text-[9px] text-[#EC4899] font-bold ml-1 shrink-0">미수</span>}
 
@@ -3588,15 +3590,61 @@ return (
 
 <div className="flex items-center justify-between mt-0.5">
 
-<span className="text-[8px] text-slate-400 truncate">{r.platform || '미지정'}{r.memo ? ' 📝' : ''}</span>
+<span className="text-[8px] text-slate-400 truncate">
+{isStandaloneAdvance ? '대납주유' : `${r.platform || '미지정'}${r.memo ? ' 📝' : ''}`}
+</span>
 
-<span className="text-[9px] text-[#38BDF8] font-bold">{(r.netAmount / 10000).toFixed(1)}만</span>
+{isStandaloneAdvance ? (
+<span className="text-[9px] text-amber-300 font-extrabold shrink-0">{expAmt.toLocaleString()}원</span>
+) : (
+<span className="text-[9px] text-[#38BDF8] font-bold shrink-0">{(Number(r.netAmount || 0) / 10000).toFixed(1)}만</span>
+)}
 
 </div>
 
 </div>
 
 </div>
+
+</div>
+
+);
+
+})}
+
+</div>
+
+{dayRecords.length > 0 && (
+
+<div className="mt-auto pt-1.5 border-t border-white/10 flex flex-col gap-0.5 text-[9px] leading-tight">
+
+{dayNetSum > 0 && (
+
+<div className="flex items-center justify-between">
+
+<span className="text-slate-400 font-semibold">일계</span>
+
+<span className="text-[#38BDF8] font-extrabold">{dayNetSum.toLocaleString()}원</span>
+
+</div>
+
+)}
+
+{dayExpSum > 0 && (
+
+<div className="flex items-center justify-between">
+
+<span className="text-amber-300/80 font-semibold">대납</span>
+
+<span className="text-amber-300 font-bold">{dayExpSum.toLocaleString()}원</span>
+
+</div>
+
+)}
+
+</div>
+
+)}
 
 </div>
 
