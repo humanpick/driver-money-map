@@ -4383,64 +4383,142 @@ className="w-28 px-2 py-1 rounded text-xs text-right"
 
 </div>
 
-
 {/* 캘린더 영역 */}
 
 <div className="lg:col-span-2 glass-card rounded-xl p-4 sm:p-5 shadow-lg flex flex-col h-fit">
+  <div className="flex flex-col gap-3 mb-4 border-b border-white/10 pb-4 shrink-0">
+    <div className="flex items-center justify-between">
+      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+        <Calendar className="w-4 h-4 text-[#8B5CF6]" />
+        운행 캘린더 및 정산 관리
+      </h3>
+      <button
+        type="button"
+        onClick={() => setBulkOffModalOpen(true)}
+        className="px-3 py-1.5 bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/40 text-[#C4B5FD] border border-[#8B5CF6]/40 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+      >
+        🛌 요일 휴무 설정
+      </button>
+    </div>
 
-<div className="flex flex-col gap-3 mb-4 border-b border-white/10 pb-4 shrink-0">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/5 p-3 rounded-xl border border-white/10">
+      <div className="flex items-center justify-center sm:justify-start gap-2">
+        <button
+          type="button"
+          onClick={() => setCurrentCalDate(new Date(calYear, calMonth - 1, 1))}
+          className="p-1.5 hover:bg-white/10 rounded cursor-pointer text-slate-300"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        <input
+          type="month"
+          value={`${calYear}-${String(calMonth + 1).padStart(2, '0')}`}
+          onChange={(e) => {
+            const [y, m] = e.target.value.split('-');
+            setCurrentCalDate(new Date(Number(y), Number(m) - 1, 1));
+          }}
+          className="bg-transparent text-white text-base font-extrabold focus:outline-none cursor-pointer text-center w-36 border-0"
+        />
+        <button
+          type="button"
+          onClick={() => setCurrentCalDate(new Date(calYear, calMonth + 1, 1))}
+          className="p-1.5 hover:bg-white/10 rounded cursor-pointer text-slate-300"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+      </div>
 
-<div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-white/10">
+        {(() => {
+          const monthPlatforms = Array.from(
+            new globalThis.Set(
+              currentMonthDisplayRecords.map((r) => r.platform || '미지정')
+            )
+          );
+          if (monthPlatforms.length === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1 mr-1">
+              <span className="text-[10px] font-bold text-slate-400 mr-0.5">앱별선택:</span>
+              {monthPlatforms.map((pf) => {
+                const pfIds = currentMonthDisplayRecords
+                  .filter((r) => (r.platform || '미지정') === pf)
+                  .map((r) => r.id);
+                const isAllPfSelected =
+                  pfIds.length > 0 &&
+                  pfIds.every((id) => selectedRecordIds.includes(id)) &&
+                  selectedRecordIds.length === pfIds.length;
 
-<h3 className="text-sm font-bold text-white flex items-center gap-2"><Calendar className="w-4 h-4 text-[#8B5CF6]" />운행 캘린더 및 정산 관리</h3>
+                return (
+                  <button
+                    key={pf}
+                    type="button"
+                    onClick={() => {
+                      if (isAllPfSelected) {
+                        setSelectedRecordIds([]);
+                      } else {
+                        setSelectedRecordIds(pfIds);
+                      }
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
+                      isAllPfSelected
+                        ? 'bg-[#38BDF8] text-[#0B1120] border-[#38BDF8] shadow-[0_0_8px_rgba(56,189,248,0.45)]'
+                        : 'bg-[#0B1120] text-slate-300 border-white/15 hover:border-[#38BDF8]/60 hover:text-white'
+                    }`}
+                    title={`${calMonth + 1}월 [${pf}] ${pfIds.length}건 모두 선택/해제`}
+                  >
+                    {pf} ({pfIds.length})
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
 
-<button onClick={() => setBulkOffModalOpen(true)} className="px-3 py-1.5 bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/40 text-[#C4B5FD] border border-[#8B5CF6]/40 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors">
+        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={
+              currentMonthDisplayRecords.length > 0 &&
+              selectedRecordIds.length === currentMonthDisplayRecords.length
+            }
+            onChange={(e) =>
+              setSelectedRecordIds(
+                e.target.checked ? currentMonthDisplayRecords.map((r) => r.id) : []
+              )
+            }
+            className="w-4 h-4 rounded text-[#8B5CF6] cursor-pointer bg-[#0B1120] border-white/20"
+          />
+          전체선택
+        </label>
 
-🛌 요일 휴무 설정
-
-</button>
-
-</div>
-
-<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/5 p-3 rounded-xl border border-white/10">
-
-<div className="flex items-center justify-center sm:justify-start gap-2">
-
-<button onClick={() => setCurrentCalDate(new Date(calYear, calMonth - 1, 1))} className="p-1.5 hover:bg-white/10 rounded cursor-pointer text-slate-300"><ChevronLeft className="w-5 h-5" /></button>
-
-<input type="month" value={`${calYear}-${String(calMonth + 1).padStart(2, '0')}`} onChange={(e) => { const [y, m] = e.target.value.split('-'); setCurrentCalDate(new Date(Number(y), Number(m) - 1, 1)); }} className="bg-transparent text-white text-base font-extrabold focus:outline-none cursor-pointer text-center w-36 border-0" />
-
-<button onClick={() => setCurrentCalDate(new Date(calYear, calMonth + 1, 1))} className="p-1.5 hover:bg-white/10 rounded cursor-pointer text-slate-300"><ChevronRight className="w-5 h-5" /></button>
-
-</div>
-
-<div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-white/10">
-
-<label className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 cursor-pointer">
-
-<input type="checkbox" checked={currentMonthDisplayRecords.length > 0 && selectedRecordIds.length === currentMonthDisplayRecords.length} onChange={(e) => setSelectedRecordIds(e.target.checked ? currentMonthDisplayRecords.map(r => r.id) : [])} className="w-4 h-4 rounded text-[#8B5CF6] cursor-pointer bg-[#0B1120] border-white/20" />
-
-전체선택
-
-</label>
-
-<div className="flex items-center gap-2">
-
-{lastDeletedRecords.length > 0 && (
-
-<button onClick={handleUndoDelete} className="px-2.5 py-1.5 bg-indigo-500/20 hover:bg-indigo-500/40 text-indigo-400 text-[11px] font-bold rounded flex items-center gap-1 cursor-pointer animate-pulse border border-indigo-500/30"><RotateCcw className="w-3.5 h-3.5" />복구 ({lastDeletedRecords.length})</button>
-
-)}
-
-<button onClick={handleBulkDeleteRecords} disabled={selectedRecordIds.length === 0} className={`px-3 py-1.5 text-[11px] font-bold rounded flex items-center gap-1 transition-colors ${selectedRecordIds.length > 0 ? 'bg-[#EC4899]/20 hover:bg-[#EC4899]/40 text-[#EC4899] cursor-pointer' : 'bg-white/5 text-slate-500 cursor-not-allowed'}`}><Trash2 className="w-3.5 h-3.5" />삭제 ({selectedRecordIds.length})</button>
-
-</div>
-
-</div>
-
-</div>
-
-</div>
+        <div className="flex items-center gap-2">
+          {lastDeletedRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={handleUndoDelete}
+              className="px-2.5 py-1.5 bg-indigo-500/20 hover:bg-indigo-500/40 text-indigo-400 text-[11px] font-bold rounded flex items-center gap-1 cursor-pointer animate-pulse border border-indigo-500/30"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              복구 ({lastDeletedRecords.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleBulkDeleteRecords}
+            disabled={selectedRecordIds.length === 0}
+            className={`px-3 py-1.5 text-[11px] font-bold rounded flex items-center gap-1 transition-colors ${
+              selectedRecordIds.length > 0
+                ? 'bg-[#EC4899]/20 hover:bg-[#EC4899]/40 text-[#EC4899] cursor-pointer'
+                : 'bg-white/5 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            삭제 ({selectedRecordIds.length})
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
 
 
