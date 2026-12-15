@@ -5557,6 +5557,8 @@ return (
   );
 })()}
 
+{activeTab === 'expense' && (
+  
 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 fade-in-text">
 
 <div className="space-y-4">
