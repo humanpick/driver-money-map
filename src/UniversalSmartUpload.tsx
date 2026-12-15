@@ -254,8 +254,6 @@ const detectPlatformFromFileName = (fileName: string): string | null => {
   return null;
 };
 
-// 스샷 컬러 + 배경 밝기 분석:
-// 은행 거래내역서(밝은 배경 + 파란 글자)는 오픈마일(어두운 배경 + 짙은 블루 UI)로 오인식하지 않도록 구분
 const detectPlatformByImageColor = (
   img: HTMLImageElement
 ): { platform: string | null; isLightBackground: boolean } => {
@@ -293,17 +291,12 @@ const detectPlatformByImageColor = (
         if (brightness >= 210) lightPixels++;
         if (brightness <= 65) darkPixels++;
 
-        // 1) 로지 연녹색
         if (g >= 180 && r >= 110 && r <= 205 && b <= 115 && g - r >= 25 && g - b >= 95) {
           limeGreenScore += weight;
         }
-
-        // 2) 아이콘 황토/머스타드 앰버
         if (r >= 205 && g >= 135 && g <= 210 && b <= 80 && r - g >= 30 && g - b >= 85) {
           mustardAmberScore += weight;
         }
-
-        // 3) 오픈마일 블루 (어두운 화면/버튼 위의 짙은 블루 영역 위주)
         if (b >= 155 && r <= 75 && g >= 65 && g <= 170 && b - r >= 105 && b - g >= 30) {
           openmileBlueScore += weight;
         }
@@ -318,12 +311,9 @@ const detectPlatformByImageColor = (
         return { platform: '로지', isLightBackground };
       }
     }
-
     if (mustardAmberScore >= minThreshold && mustardAmberScore > limeGreenScore) {
       return { platform: '아이콘', isLightBackground };
     }
-
-    // 밝은 배경(은행 계좌 거래내역 등)에서 파란 글씨만 있는 경우는 오픈마일로 오인식하지 않음
     if (!isLightBackground && openmileBlueScore >= minThreshold * 1.4) {
       return { platform: '오픈마일', isLightBackground };
     }
@@ -847,6 +837,7 @@ export default function UniversalSmartUpload({
   const [quickKind, setQuickKind] = useState<'FUEL' | 'EXTRA'>('FUEL');
   const [quickAmount, setQuickAmount] = useState<string>('');
 
+  // 입금 내역은 절대 일지로 등록하지 않고, 등록 예정 일지(dispatches) + 대납 주유/경비 + 기존 미수금 티켓만 매칭 후보로 구성
   const buildVirtualRecords = (
     curDispatches: DraftDispatch[],
     curExpenses: DraftExpense[],
@@ -990,8 +981,6 @@ export default function UniversalSmartUpload({
     [virtualRecords]
   );
 
-  // 은행 계좌 입금(`은행`)은 특정 앱으로 제한하지 않고 ±7일 이내 전체 미수금(운임+주유/대납)을 보여줌
-  // 앱 스샷/파일로 앱이 확정된 경우에만 해당 앱 + ±7일 이내로 좁혀 보여줌
   const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
     const depPf = normalizePlatformName(dep.platform);
     const isBankAccount = depPf === '은행' || depPf === '미지정' || depPf === '공통';
@@ -1234,7 +1223,7 @@ export default function UniversalSmartUpload({
               : files.length > 1
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
               : lockedPlatform
-              ? `[${lockedPlatform}] 화면 인식 · AI 분석 중...`
+              ? `[${lockedPlatform}] 컬러 인식 · AI 분석 중...`
               : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
           );
 
@@ -1272,7 +1261,7 @@ export default function UniversalSmartUpload({
                 !LOGI_SIGNATURE_PATTERN.test(combinedScreenText) &&
                 !ICON_SIGNATURE_PATTERN.test(combinedScreenText));
 
-            // 1) 운행 일지 수집
+            // 1) 운행 일지 수집 (입금 내역은 별도 일지로 등록하지 않음)
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
@@ -1472,7 +1461,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집
+            // 3) 마일리지·은행 입출금 내역 수집 (일지로 등록하지 않고 수동입금매칭 전용으로만 수집)
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
               !isBankStatementScreen &&
@@ -1660,7 +1649,6 @@ export default function UniversalSmartUpload({
     }
   };
 
-  // --- 편집 헬퍼 ---
   const updateDispatch = (tempId: string, patch: Partial<DraftDispatch>) => {
     setDispatches((prev) =>
       prev.map((item) => {
@@ -1779,6 +1767,7 @@ export default function UniversalSmartUpload({
     quickAdvances.length +
     selectedDeposits.length;
 
+  // 입금은 일지로 절대 등록하지 않고, 선택된 수동입금매칭(targets)의 완납 처리만 수행
   const handleSaveAllSequentially = async () => {
     if (saving) return;
     if (totalActions === 0) {
@@ -1794,6 +1783,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
+      // STEP 1-A: 운행 일지 등록 (오픈마일은 등록 시 바로 입금 완료 처리)
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1878,6 +1868,7 @@ export default function UniversalSmartUpload({
         });
       }
 
+      // STEP 1-B: 대납 주유·경비 별도 건 등록
       const standaloneItems: Array<{
         tempId: string;
         date: string;
@@ -1981,6 +1972,7 @@ export default function UniversalSmartUpload({
         });
       }
 
+      // STEP 2: 본인 경비·공제 DB 저장
       if (selectedSelfExpenses.length > 0) {
         const expPayloads = selectedSelfExpenses.map((e, idx) => {
           const cleanM = e.merchant.trim() || e.category;
@@ -2022,6 +2014,7 @@ export default function UniversalSmartUpload({
         });
       }
 
+      // STEP 3: 수동입금매칭으로 선택된 기존/신규 일지만 완납 처리
       const settleByRealId = new Map<
         string,
         { isGrossPaid?: boolean; isExpensePaid?: boolean; paidAt: string }
@@ -2088,7 +2081,7 @@ export default function UniversalSmartUpload({
       setSkipped([]);
 
       alert(
-        `통합 장부 반영 완료!\n• 운행 일지 등록: ${selectedDispatches.length}건\n• 본인 경비 등록: ${selectedSelfExpenses.length}건\n• 대납 주유비 별도 등록: ${standaloneItems.length}건\n• 수동 매칭 입금 완료: ${settledCount}건`
+        `통합 장부 반영 완료!\n• 운행 일지 등록: ${selectedDispatches.length}건\n• 본인 경비 등록: ${selectedSelfExpenses.length}건\n• 대납 주유비 별도 등록: ${standaloneItems.length}건\n• 수동입금매칭 완료: ${settledCount}건`
       );
     } catch (err: any) {
       alert('통합 저장 중 오류: ' + (err?.message || '알 수 없는 오류'));
@@ -2136,7 +2129,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  은행 거래내역서는 파란 글씨여도 오픈마일로 오인식하지 않으며, ±7일 이내 미수금 전체를 보여줍니다.
+                  입금 내역은 일지로 등록하지 않으며, 3번 탭에서 선택하신 일지·대납 건만 입금 완료 처리됩니다.
                 </p>
               </div>
               <button
