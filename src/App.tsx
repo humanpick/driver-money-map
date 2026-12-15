@@ -3274,7 +3274,7 @@ className="w-full px-3 py-2.5 rounded-lg text-right"
 
 {/* 캘린더 영역 */}
 
-<div className="lg:col-span-2 glass-card rounded-xl p-4 sm:p-5 shadow-lg flex flex-col h-auto md:h-[750px]">
+<div className="lg:col-span-2 glass-card rounded-xl p-4 sm:p-5 shadow-lg flex flex-col h-fit">
 
 <div className="flex flex-col gap-3 mb-4 border-b border-white/10 pb-4 shrink-0">
 
@@ -3508,15 +3508,15 @@ className="w-4 h-4 text-[#8B5CF6] rounded bg-[#0B1120] border-white/20 cursor-po
 
 {/* PC/태블릿 전용: 7열 월간 캘린더 */}
 
-<div className="hidden md:flex flex-1 min-h-0 overflow-y-auto scrollbar-hide rounded-xl border border-white/10 bg-[#0B1120] flex-col">
+<div className="hidden md:flex rounded-xl border border-white/10 bg-[#0B1120] flex-col overflow-hidden">
 
-<div className="grid grid-cols-7 border-b border-white/10 shrink-0 sticky top-0 bg-[#0B1120] z-10">
+<div className="grid grid-cols-7 border-b border-white/10 shrink-0 bg-[#0B1120]">
 
 {['일', '월', '화', '수', '목', '금', '토'].map((day, i) => ( <div key={day} className={`p-2 text-center text-xs font-bold ${i === 0 ? 'text-[#EC4899]' : i === 6 ? 'text-[#38BDF8]' : 'text-slate-400'}`}>{day}</div> ))}
 
 </div>
 
-<div className="grid grid-cols-7 auto-rows-fr flex-1">
+<div className="grid grid-cols-7">
 
 {calendarDaysArray.map((dateStr, idx) => {
 
@@ -3532,7 +3532,7 @@ return (
 
 onClick={() => { setNewDate(dateStr); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
 
-className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[90px] transition-colors hover:bg-white/10 cursor-pointer ${isToday ? 'bg-[#8B5CF6]/10' : ''}`}>
+className={`border-b border-r border-white/5 p-1.5 flex flex-col min-h-[64px] transition-colors hover:bg-white/10 cursor-pointer ${isToday ? 'bg-[#8B5CF6]/10' : ''}`}>
 
 <div className="flex items-center justify-between mb-1.5">
 
