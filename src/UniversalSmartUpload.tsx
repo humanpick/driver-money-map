@@ -217,6 +217,16 @@ const getDiffDaysAbs = (dateA: string, dateB: string): number => {
   return Math.abs(Math.round((msA - msB) / 86400000));
 };
 
+const normalizePlatformName = (p: string): string => {
+  const s = (p || '').replace(/\s+/g, '').toLowerCase();
+  if (s.includes('오픈마일') || s.includes('openmile')) return '오픈마일';
+  if (s.includes('아이콘') || s.includes('icon')) return '아이콘';
+  if (s.includes('로지') || s.includes('logi')) return '로지';
+  if (s.includes('카카오')) return '카카오T';
+  if (s.includes('티맵') || s.includes('tmap')) return '티맵';
+  return p || '미지정';
+};
+
 const formatComma = (val: string | number) => {
   if (val === '' || val === null || val === undefined) return '';
   const numStr = String(val).replace(/[^0-9]/g, '');
@@ -658,8 +668,13 @@ export default function UniversalSmartUpload({
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
 
-  // 입금 매칭 드롭다운 필터: 기본값 true(입금일 기준 ±7일 이내만 표시)
-  const [restrictToOneWeek, setRestrictToOneWeek] = useState<boolean>(true);
+  // 입금 매칭 드롭다운 필터 모드:
+  // 'PLATFORM_7D': 입금일 ±7일 이내 + 같은 어플 (주유·대납은 ±7일 이내 전체)
+  // 'ALL_7D': 입금일 ±7일 이내 모든 어플
+  // 'ALL_TIME': 전체 기간
+  const [matchScopeMode, setMatchScopeMode] = useState<'PLATFORM_7D' | 'ALL_7D' | 'ALL_TIME'>(
+    'PLATFORM_7D'
+  );
 
   const [quickAdvances, setQuickAdvances] = useState<QuickAdvanceEntry[]>([]);
   const [quickDate, setQuickDate] = useState<string>(() => getTodayKST());
@@ -679,7 +694,7 @@ export default function UniversalSmartUpload({
       list.push({
         id: r.id,
         date: r.date,
-        platform: r.platform || '미지정',
+        platform: normalizePlatformName(r.platform || '미지정'),
         departure: r.departure,
         destination: r.destination,
         memo: r.memo || '',
@@ -703,7 +718,7 @@ export default function UniversalSmartUpload({
         list.push({
           id: d.tempId,
           date: d.date,
-          platform: d.platform,
+          platform: normalizePlatformName(d.platform),
           departure: d.departure,
           destination: d.destination,
           memo: d.memo,
@@ -811,12 +826,10 @@ export default function UniversalSmartUpload({
     [virtualRecords]
   );
 
-  // 각 입금 건(dep)별로 ±7일 이내(또는 전체) 필터링 + 금액 일치 우선 정렬 + 탁송비/주유비 분리
+  // 입금 건별 어플 + ±7일 이내 필터링 + 동일금액 우선 정렬 + 탁송비/주유비 분리
   const getCategorizedTicketsForDeposit = (dep: DraftDeposit) => {
-    const scoped = unpaidTicketOptions.filter((t) => {
-      if (!restrictToOneWeek) return true;
-      return getDiffDaysAbs(dep.date, t.date) <= 7;
-    });
+    const depPf = normalizePlatformName(dep.platform);
+    const hasSpecificPlatform = depPf !== '미지정' && depPf !== '은행' && depPf !== '공통';
 
     const sortByRelevance = (a: UnpaidTicket, b: UnpaidTicket) => {
       const aExact = a.amount === dep.amount ? 0 : 1;
@@ -828,15 +841,47 @@ export default function UniversalSmartUpload({
       return (b.date || '').localeCompare(a.date || '');
     };
 
-    const grossTickets = scoped.filter((t) => t.kind === 'GROSS').sort(sortByRelevance);
-    const expenseTickets = scoped.filter((t) => t.kind === 'EXPENSE').sort(sortByRelevance);
-    const exactMatchCount = scoped.filter((t) => t.amount === dep.amount).length;
+    const grossTickets = unpaidTicketOptions
+      .filter((t) => {
+        if (t.kind !== 'GROSS') return false;
+        if (matchScopeMode !== 'ALL_TIME' && getDiffDaysAbs(dep.date, t.date) > 7) {
+          return false;
+        }
+        if (matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform) {
+          const tPf = normalizePlatformName(t.platform);
+          if (tPf !== '미지정' && tPf !== depPf) return false;
+        }
+        return true;
+      })
+      .sort(sortByRelevance);
+
+    const expenseTickets = unpaidTicketOptions
+      .filter((t) => {
+        if (t.kind !== 'EXPENSE') return false;
+        if (matchScopeMode !== 'ALL_TIME' && getDiffDaysAbs(dep.date, t.date) > 7) {
+          return false;
+        }
+        if (matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform) {
+          const tPf = normalizePlatformName(t.platform);
+          // 주유·대납 단독 건은 보통 플랫폼이 '미지정'이므로 허용, 다른 어플이 명시된 경우만 제외
+          if (tPf !== '미지정' && tPf !== depPf) return false;
+        }
+        return true;
+      })
+      .sort(sortByRelevance);
+
+    const totalCount = grossTickets.length + expenseTickets.length;
+    const exactMatchCount = [...grossTickets, ...expenseTickets].filter(
+      (t) => t.amount === dep.amount
+    ).length;
 
     return {
       grossTickets,
       expenseTickets,
-      totalCount: scoped.length,
+      totalCount,
       exactMatchCount,
+      depPf,
+      hasSpecificPlatform,
     };
   };
 
@@ -1121,7 +1166,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 2) 영수증·카드 경비 수집 (대납 주유비도 별도 단독 건으로 등록)
+            // 2) 영수증·카드 경비 수집
             const rawExpenses = Array.isArray(d.expenses) ? d.expenses : [];
             rawExpenses.forEach((raw: any, idx: number) => {
               const date =
@@ -1205,7 +1250,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집 (자동 매칭 없음 · 100% 수동 선택 대기)
+            // 3) 마일리지·은행 입출금 내역 수집
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
               d.ledgerPlatform === '오픈마일' ||
@@ -1217,9 +1262,11 @@ export default function UniversalSmartUpload({
               const description = String(entry.description || '').trim();
               const isOpenmileRow =
                 isOpenmileScreen || OPENMILE_SIGNATURE_PATTERN.test(description);
-              const platform = isOpenmileRow
-                ? '오픈마일'
-                : String(entry.platform || d.ledgerPlatform || '아이콘');
+              const platform = normalizePlatformName(
+                isOpenmileRow
+                  ? '오픈마일'
+                  : String(entry.platform || d.ledgerPlatform || '아이콘')
+              );
               const date =
                 typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
                   ? entry.date
@@ -1315,7 +1362,7 @@ export default function UniversalSmartUpload({
       }
 
       setQuickAdvances([]);
-      setRestrictToOneWeek(true);
+      setMatchScopeMode('PLATFORM_7D');
       setDispatches(collectedDispatches);
       setExpenses(collectedExpenses);
       setDeposits(collectedDeposits);
@@ -1813,7 +1860,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  입금 매칭에서는 입금일 기준 ±7일 이내 항목을 탁송 운임과 주유·대납비로 구분해 보여줍니다.
+                  입금 매칭에서는 해당 어플 + 입금일 ±7일 이내 항목만 탁송 운임과 주유·대납비로 구분해 보여줍니다.
                 </p>
               </div>
               <button
@@ -2253,7 +2300,7 @@ export default function UniversalSmartUpload({
               </>
             )}
 
-            {/* ================= TAB 3: 수동 입금 매칭 (±7일 필터 + 탁송비/주유비 분리) ================= */}
+            {/* ================= TAB 3: 수동 입금 매칭 (어플별 + ±7일 이내 + 탁송비/주유비 분리) ================= */}
             {activeTab === 'deposits' && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1120] border border-[#38BDF8]/35 rounded-xl px-3.5 py-2 mb-2 text-xs">
@@ -2272,23 +2319,34 @@ export default function UniversalSmartUpload({
                       </label>
                     )}
 
-                    <div className="flex rounded-lg overflow-hidden border border-[#38BDF8]/40 bg-black/40 p-0.5">
+                    <div className="flex flex-wrap rounded-lg overflow-hidden border border-[#38BDF8]/40 bg-black/40 p-0.5 gap-0.5">
                       <button
                         type="button"
-                        onClick={() => setRestrictToOneWeek(true)}
+                        onClick={() => setMatchScopeMode('PLATFORM_7D')}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition-all ${
-                          restrictToOneWeek
+                          matchScopeMode === 'PLATFORM_7D'
                             ? 'bg-[#38BDF8] text-[#0B1120]'
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        📅 입금일 ±7일 이내만
+                        🎯 같은 어플 + ±7일 이내
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRestrictToOneWeek(false)}
+                        onClick={() => setMatchScopeMode('ALL_7D')}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition-all ${
-                          !restrictToOneWeek
+                          matchScopeMode === 'ALL_7D'
+                            ? 'bg-[#38BDF8] text-[#0B1120]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        📅 모든 어플 ±7일 이내
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchScopeMode('ALL_TIME')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition-all ${
+                          matchScopeMode === 'ALL_TIME'
                             ? 'bg-[#38BDF8] text-[#0B1120]'
                             : 'text-slate-400 hover:text-white'
                         }`}
@@ -2402,7 +2460,16 @@ export default function UniversalSmartUpload({
                         expenseTickets,
                         totalCount,
                         exactMatchCount,
+                        depPf,
+                        hasSpecificPlatform,
                       } = getCategorizedTicketsForDeposit(dep);
+
+                      const scopeLabel =
+                        matchScopeMode === 'PLATFORM_7D' && hasSpecificPlatform
+                          ? `${depPf} · ±7일 이내`
+                          : matchScopeMode !== 'ALL_TIME'
+                          ? '±7일 이내'
+                          : '전체 기간';
 
                       return (
                         <div
@@ -2430,9 +2497,28 @@ export default function UniversalSmartUpload({
                                 }
                                 className="w-4 h-4 rounded text-[#38BDF8] cursor-pointer disabled:opacity-40"
                               />
-                              <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200 text-[10px] font-bold">
-                                {dep.platform}
-                              </span>
+                              <select
+                                value={dep.platform}
+                                onChange={(e) =>
+                                  setDeposits((prev) =>
+                                    prev.map((d) =>
+                                      d.tempId === dep.tempId
+                                        ? { ...d, platform: e.target.value }
+                                        : d
+                                    )
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded text-[11px] font-bold"
+                                title="입금 어플 변경"
+                              >
+                                {PLATFORMS.map((p) => (
+                                  <option key={p} value={p}>
+                                    {p}
+                                  </option>
+                                ))}
+                                <option value="은행">은행</option>
+                                <option value="미지정">미지정</option>
+                              </select>
                               <span className="text-xs font-bold text-slate-200">{dep.date}</span>
                               {dep.senderName && (
                                 <span className="px-2 py-0.5 rounded bg-[#8B5CF6]/20 text-[#C4B5FD] text-[10px] font-bold">
@@ -2496,10 +2582,8 @@ export default function UniversalSmartUpload({
                           >
                             <option value="">
                               {totalCount === 0
-                                ? restrictToOneWeek
-                                  ? `⚠️ ${dep.date} 기준 ±7일 이내 미수금 없음 (상단 '전체 기간'으로 전환 가능)`
-                                  : '⚠️ 선택 가능한 미수금 티켓이 없습니다'
-                                : `+ 매칭할 미수금 선택 (${restrictToOneWeek ? '±7일 이내' : '전체'} · 운임 ${grossTickets.length}건 / 주유·대납 ${expenseTickets.length}건)`}
+                                ? `⚠️ [${scopeLabel}] 일치하는 미수금 없음 (상단 필터 변경 가능)`
+                                : `+ 매칭할 미수금 선택 (${scopeLabel} · 운임 ${grossTickets.length}건 / 주유·대납 ${expenseTickets.length}건)`}
                             </option>
 
                             {grossTickets.length > 0 && (
