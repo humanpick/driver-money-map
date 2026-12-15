@@ -3656,21 +3656,11 @@ return (
 
 </div>
 
-);
-
-})}
-
-</div>
-
-</div>
-
 </div>
 
 </div>
 
 )}
-
-
 
 {activeTab === 'claims' && (
 
