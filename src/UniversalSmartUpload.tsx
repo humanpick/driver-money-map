@@ -237,7 +237,6 @@ const normalizePlatformName = (p: string): string => {
   return p || '미지정';
 };
 
-// 카카오톡 자동 저장 파일명(KakaoTalk_)은 제외하고 순수 앱 이름만 검출
 const detectPlatformFromFileName = (fileName: string): string | null => {
   const cleaned = (fileName || '')
     .toLowerCase()
@@ -251,7 +250,6 @@ const detectPlatformFromFileName = (fileName: string): string | null => {
   return null;
 };
 
-// 스샷 컬러 분석: 로지(연녹색) / 아이콘(황토색) / 오픈마일(블루)
 const detectPlatformByImageColor = (img: HTMLImageElement): string | null => {
   try {
     const sampleW = 180;
@@ -311,10 +309,6 @@ const formatComma = (val: string | number) => {
   return Number(numStr).toLocaleString('ko-KR');
 };
 
-// 나노 단위 금액 파서:
-// - 콤마나 '원'이 있으면 정확히 그 원 단위 숫자 반환
-// - '+' 기호가 붙은 텍스트(예: "+60")는 임의로 60,000원으로 뻥튀기하지 않고 화면 표기 그대로 60 반환
-// - 아이콘 운행요금 축약(`allowShorthandTenThousand = true`일 때만 `1~999` 정수를 만 원 단위로 환산)
 const parseStrictAmount = (
   val: string | number,
   options?: { allowShorthandTenThousand?: boolean; hasPlusSign?: boolean }
@@ -1187,7 +1181,6 @@ export default function UniversalSmartUpload({
           continue;
         }
 
-        // 이미지는 앱 컬러(연녹색=로지, 황토색=아이콘, 블루=오픈마일) 최우선 적용
         const lockedPlatform = isExcel
           ? explicitFilePlatform
           : detectedColorPlatform || explicitFilePlatform;
@@ -1271,7 +1264,8 @@ export default function UniversalSmartUpload({
               }
 
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
-              const isCashPaid = false;
+              // 오픈마일은 99% 마일리지 즉시 충전이므로 등록 시 바로 입금 완료(true) 처리
+              const isOpenmileAutoPaid = platform === '오픈마일';
 
               const depKey = normPlace(dep);
               const dstKey = normPlace(dst);
@@ -1337,7 +1331,7 @@ export default function UniversalSmartUpload({
                 grossAmount: gross > 0 ? formatComma(gross) : '',
                 feeRate,
                 memo,
-                isCashPaid,
+                isCashPaid: isOpenmileAutoPaid,
                 uncertainFields,
               });
             });
@@ -1427,7 +1421,6 @@ export default function UniversalSmartUpload({
             });
 
             // 3) 마일리지·은행 입출금 내역 수집
-            // (+60 등 플러스 부호 표기는 임의 1000배 뻥튀기 없이 원문 수치 그대로 파싱)
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
               lockedPlatform === '오픈마일' ||
@@ -1523,6 +1516,7 @@ export default function UniversalSmartUpload({
               }
 
               if (entry.kind === 'EXPENSE_DEDUCTION' && signedAmt < 0) {
+                const absVal = Math.abs(signedAmt);
                 const category = TAX_CATEGORIES.some((c) => c.value === entry.expenseCategory)
                   ? entry.expenseCategory
                   : '기타';
@@ -1534,7 +1528,7 @@ export default function UniversalSmartUpload({
                   date,
                   category,
                   platform: resolvedPlatform === '은행' ? '공통' : resolvedPlatform,
-                  amount: formatComma(absAmt),
+                  amount: formatComma(absVal),
                   merchant: description,
                   evidenceType: '계좌이체',
                   taxHint: category === '세금/원천징수' ? '기납부세액(경비제외·환급용)' : '',
@@ -1615,6 +1609,9 @@ export default function UniversalSmartUpload({
         if (item.tempId !== tempId) return item;
         const next = { ...item, ...patch };
         if (patch.platform && patch.platform !== '기타어플') next.feeRate = '20';
+        if (patch.platform === '오픈마일' && patch.isCashPaid === undefined) {
+          next.isCashPaid = true;
+        }
         const keys = Object.keys(patch);
         next.uncertainFields = item.uncertainFields.filter((f) => !keys.includes(f));
         return next;
@@ -1709,7 +1706,6 @@ export default function UniversalSmartUpload({
     );
   };
 
-  // --- 요약 집계 ---
   const selectedDispatches = dispatches.filter((d) => d.selected);
   const selectedSelfExpenses = displayedExpenses.filter(
     (e) => e.selected && e.costType === 'SELF' && toNumber(e.amount) > 0
@@ -1740,6 +1736,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
+      // STEP 1-A: 신규 탁송 운행 일지 DB 저장 (오픈마일은 등록 시 바로 입금 완료 처리)
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1748,11 +1745,13 @@ export default function UniversalSmartUpload({
           const gross = toNumber(d.grossAmount);
           const feeRate = d.platform === '기타어플' ? toNumber(d.feeRate) : 20;
           const net = Math.round(gross - gross * (feeRate / 100));
+          const isPaidNow = d.platform === '오픈마일' || Boolean(d.isCashPaid);
+          const recDate = d.date || getTodayKST();
 
           return {
             id: realId,
             user_id: userId,
-            date: d.date || getTodayKST(),
+            date: recDate,
             start_time: d.startTime || '-',
             end_time: d.endTime || '-',
             departure: d.departure.trim() || '확인필요',
@@ -1762,14 +1761,14 @@ export default function UniversalSmartUpload({
             fuel_amount: 0,
             extra_expense_amount: 0,
             tip_amount: 0,
-            is_gross_paid: d.isCashPaid,
+            is_gross_paid: isPaidNow,
             is_expense_paid: false,
             net_amount: net,
             total_claim_amount: gross,
-            payment_method: '현금',
+            payment_method: d.platform === '오픈마일' ? '카드' : '현금',
             platform: d.platform,
             memo: d.memo.trim(),
-            ...(d.isCashPaid ? { paid_at: d.date || getTodayKST() } : {}),
+            ...(isPaidNow ? { paid_at: recDate } : {}),
           };
         });
 
@@ -1814,7 +1813,7 @@ export default function UniversalSmartUpload({
             isExpensePaid: false,
             netAmount: p.net_amount,
             totalClaimAmount: p.total_claim_amount,
-            paymentMethod: '현금',
+            paymentMethod: p.payment_method || '현금',
             platform: p.platform,
             memo: p.memo,
             paidAt: p.paid_at,
@@ -2080,7 +2079,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  +60 등 부호 금액은 임의 만 원 환산 없이 원문 그대로 읽으며, 앱 컬러·±7일 기준으로 수동 매칭합니다.
+                  오픈마일 운행 일지는 등록 시 바로 입금 완료 처리되며, 취소 오더는 자동 제외됩니다.
                 </p>
               </div>
               <button
@@ -2188,7 +2187,9 @@ export default function UniversalSmartUpload({
                               }
                               className="w-3 h-3 rounded text-emerald-400 cursor-pointer"
                             />
-                            💵 수동 현금완납 표시
+                            {item.platform === '오픈마일'
+                              ? '⚡ 오픈마일 즉시완납(마일리지)'
+                              : '💵 등록 시 입금완료 처리'}
                           </label>
                         </div>
                         <button
@@ -2206,7 +2207,13 @@ export default function UniversalSmartUpload({
                         <div className="sm:col-span-2">
                           <select
                             value={item.platform}
-                            onChange={(e) => updateDispatch(item.tempId, { platform: e.target.value })}
+                            onChange={(e) => {
+                              const nextPf = e.target.value;
+                              updateDispatch(item.tempId, {
+                                platform: nextPf,
+                                ...(nextPf === '오픈마일' ? { isCashPaid: true } : {}),
+                              });
+                            }}
                             className="w-full px-2 py-1.5 rounded-lg text-xs"
                           >
                             {PLATFORMS.map((p) => (
