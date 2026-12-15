@@ -67,6 +67,7 @@ interface DraftDispatch {
   selected: boolean;
   isDuplicate: boolean;
   duplicateReason?: string;
+  isCashWarning?: boolean;
   platform: string;
   date: string;
   startTime: string;
@@ -135,6 +136,16 @@ interface SkippedRow {
   amount: number;
   description: string;
   reason: string;
+}
+
+interface OpenmileCashAlert {
+  id: string;
+  date: string;
+  plate: string;
+  feeDeducted: number;
+  estimatedGross: number;
+  matchedRecordId?: string;
+  matchedRecordSummary?: string;
 }
 
 interface UnpaidTicket {
@@ -228,6 +239,11 @@ const getDiffDaysAbs = (dateA: string, dateB: string): number => {
   const msB = new Date(`${dateB}T00:00:00`).getTime();
   if (!Number.isFinite(msA) || !Number.isFinite(msB)) return 9999;
   return Math.abs(Math.round((msA - msB) / 86400000));
+};
+
+const extractPlateNumber = (text: string): string | null => {
+  const m = (text || '').match(/\d{2,3}[가-힣]\d{4}/);
+  return m ? m[0] : null;
 };
 
 const normalizePlatformName = (p: string): string => {
@@ -826,6 +842,7 @@ export default function UniversalSmartUpload({
   const [bulkCategory, setBulkCategory] = useState<string>('주유·톨비(자비)');
   const [deposits, setDeposits] = useState<DraftDeposit[]>([]);
   const [skipped, setSkipped] = useState<SkippedRow[]>([]);
+  const [openmileCashAlerts, setOpenmileCashAlerts] = useState<OpenmileCashAlert[]>([]);
 
   const [matchScopeMode, setMatchScopeMode] = useState<'PLATFORM_7D' | 'ALL_7D' | 'ALL_TIME'>(
     'PLATFORM_7D'
@@ -837,7 +854,6 @@ export default function UniversalSmartUpload({
   const [quickKind, setQuickKind] = useState<'FUEL' | 'EXTRA'>('FUEL');
   const [quickAmount, setQuickAmount] = useState<string>('');
 
-  // 입금 내역은 절대 일지로 등록하지 않고, 등록 예정 일지(dispatches) + 대납 주유/경비 + 기존 미수금 티켓만 매칭 후보로 구성
   const buildVirtualRecords = (
     curDispatches: DraftDispatch[],
     curExpenses: DraftExpense[],
@@ -1181,6 +1197,13 @@ export default function UniversalSmartUpload({
     const seenLedgerKeys = new Set<string>();
     const errors: string[] = [];
 
+    // 오픈마일 포인트 내역에서 현금결제(수수료 차감만 있고 +운행완료 입금이 없는 차량번호) 색출용 맵
+    const openmileAssignFees = new Map<
+      string,
+      { date: string; plate: string; feeDeducted: number; estimatedGross: number }
+    >();
+    const openmilePointPaidSet = new Set<string>();
+
     try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
@@ -1223,7 +1246,7 @@ export default function UniversalSmartUpload({
               : files.length > 1
               ? `만능 분석 중... (${fIdx + 1}/${files.length}장)`
               : lockedPlatform
-              ? `[${lockedPlatform}] 컬러 인식 · AI 분석 중...`
+              ? `[${lockedPlatform}] 화면 인식 · AI 분석 중...`
               : 'AI가 스샷·영수증 자동 분류 및 분석 중...'
           );
 
@@ -1261,7 +1284,7 @@ export default function UniversalSmartUpload({
                 !LOGI_SIGNATURE_PATTERN.test(combinedScreenText) &&
                 !ICON_SIGNATURE_PATTERN.test(combinedScreenText));
 
-            // 1) 운행 일지 수집 (입금 내역은 별도 일지로 등록하지 않음)
+            // 1) 운행 일지 수집
             const rawDispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
             rawDispatches.forEach((raw: any, idx: number) => {
               const date =
@@ -1306,7 +1329,8 @@ export default function UniversalSmartUpload({
               }
 
               const feeRate = platform === '기타어플' ? String(raw.feeRate ?? '20') : '20';
-              const isOpenmileAutoPaid = platform === '오픈마일';
+              // 현금결제 미수금 누락 방지를 위해 일지 등록 시 기본 미입금(false) 유지
+              const isCashPaid = false;
 
               const depKey = normPlace(dep);
               const dstKey = normPlace(dst);
@@ -1372,7 +1396,7 @@ export default function UniversalSmartUpload({
                 grossAmount: gross > 0 ? formatComma(gross) : '',
                 feeRate,
                 memo,
-                isCashPaid: isOpenmileAutoPaid,
+                isCashPaid,
                 uncertainFields,
               });
             });
@@ -1461,7 +1485,7 @@ export default function UniversalSmartUpload({
               });
             });
 
-            // 3) 마일리지·은행 입출금 내역 수집 (일지로 등록하지 않고 수동입금매칭 전용으로만 수집)
+            // 3) 마일리지·은행 입출금 내역 수집 + 오픈마일 현금결제 건 자동 색출
             const rawLedger = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
             const isOpenmileScreen =
               !isBankStatementScreen &&
@@ -1533,6 +1557,25 @@ export default function UniversalSmartUpload({
                   : `${resolvedPlatform}|${date}|${signedAmt}|${normDesc}|${senderName}|${sIdx}`;
               if (balance > 0 && seenLedgerKeys.has(dedupKey)) return;
               seenLedgerKeys.add(dedupKey);
+
+              // 오픈마일 포인트 내역에서 차량번호별 기사배정(-수수료) vs 운행완료(+마일리지입금) 기록
+              if (resolvedPlatform === '오픈마일') {
+                const plate = extractPlateNumber(description);
+                if (plate) {
+                  const key = `${date}|${plate}`;
+                  if (normDesc.includes('기사배정') && signedAmt < 0) {
+                    const feeAbs = Math.abs(signedAmt);
+                    openmileAssignFees.set(key, {
+                      date,
+                      plate,
+                      feeDeducted: feeAbs,
+                      estimatedGross: Math.round(feeAbs * 5), // 20% 수수료 역산 추정 운임
+                    });
+                  } else if (normDesc.includes('운행완료') && signedAmt > 0) {
+                    openmilePointPaidSet.add(key);
+                  }
+                }
+              }
 
               if (CANCELLED_DISPATCH_PATTERN.test(`${description} ${senderName}`)) {
                 collectedSkipped.push({
@@ -1613,6 +1656,47 @@ export default function UniversalSmartUpload({
         }
       }
 
+      // 기사배정(-수수료)만 있고 +운행완료 입금이 없는 오픈마일 건 = 현금결제 건 자동 색출
+      const detectedCashAlerts: OpenmileCashAlert[] = [];
+      openmileAssignFees.forEach((info, key) => {
+        if (openmilePointPaidSet.has(key)) return;
+        const matchedExisting = existingRecords.find(
+          (r) =>
+            normalizePlatformName(r.platform || '') === '오픈마일' &&
+            r.date === info.date &&
+            (r.grossAmount === info.estimatedGross || (r.memo || '').includes(info.plate))
+        );
+
+        detectedCashAlerts.push({
+          id: `cash_alert_${key}`,
+          date: info.date,
+          plate: info.plate,
+          feeDeducted: info.feeDeducted,
+          estimatedGross: info.estimatedGross,
+          matchedRecordId: matchedExisting?.id,
+          matchedRecordSummary: matchedExisting
+            ? `${matchedExisting.departure} → ${matchedExisting.destination} (${matchedExisting.grossAmount.toLocaleString()}원 · ${
+                matchedExisting.isGrossPaid ? '입금완료 상태' : '미수금 상태'
+              })`
+            : undefined,
+        });
+
+        // 같은 배치 내 오픈마일 일지가 있으면 현금결제 주의 배지 부착 및 미입금 유지
+        collectedDispatches.forEach((disp) => {
+          if (
+            disp.platform === '오픈마일' &&
+            disp.date === info.date &&
+            (toNumber(disp.grossAmount) === info.estimatedGross || disp.memo.includes(info.plate))
+          ) {
+            disp.isCashWarning = true;
+            disp.isCashPaid = false;
+            if (!disp.memo.includes(info.plate)) {
+              disp.memo = `[현금결제확인 · ${info.plate}] ${disp.memo}`.trim();
+            }
+          }
+        });
+      });
+
       if (
         collectedDispatches.length === 0 &&
         collectedExpenses.length === 0 &&
@@ -1626,6 +1710,7 @@ export default function UniversalSmartUpload({
         return;
       }
 
+      setOpenmileCashAlerts(detectedCashAlerts);
       setQuickAdvances([]);
       setMatchScopeMode('PLATFORM_7D');
       setDispatches(collectedDispatches);
@@ -1649,15 +1734,40 @@ export default function UniversalSmartUpload({
     }
   };
 
+  // 기존 DB에 '입금완료'로 잘못 잡혀 있는 오픈마일 현금결제 건을 즉시 '미수금(미입금)'으로 되돌리기
+  const handleMarkExistingRecordUnpaid = async (recordId: string, plate: string) => {
+    const { error } = await supabase
+      .from('driving_records')
+      .update({ is_gross_paid: false })
+      .eq('id', recordId);
+    if (error) {
+      alert('미수금 전환 실패: ' + error.message);
+      return;
+    }
+    onUniversalSaved({
+      addedRecords: [],
+      updatedRecords: [{ id: recordId, isGrossPaid: false }],
+      addedExpenses: [],
+    });
+    setOpenmileCashAlerts((prev) =>
+      prev.map((a) =>
+        a.matchedRecordId === recordId
+          ? {
+              ...a,
+              matchedRecordSummary: a.matchedRecordSummary?.replace('입금완료 상태', '미수금 전환됨'),
+            }
+          : a
+      )
+    );
+    alert(`[${plate}] 건을 미수금(미입금) 상태로 전환했습니다. 이제 청구 관리 탭에서 확인·청구하실 수 있습니다.`);
+  };
+
   const updateDispatch = (tempId: string, patch: Partial<DraftDispatch>) => {
     setDispatches((prev) =>
       prev.map((item) => {
         if (item.tempId !== tempId) return item;
         const next = { ...item, ...patch };
         if (patch.platform && patch.platform !== '기타어플') next.feeRate = '20';
-        if (patch.platform === '오픈마일' && patch.isCashPaid === undefined) {
-          next.isCashPaid = true;
-        }
         const keys = Object.keys(patch);
         next.uncertainFields = item.uncertainFields.filter((f) => !keys.includes(f));
         return next;
@@ -1767,7 +1877,6 @@ export default function UniversalSmartUpload({
     quickAdvances.length +
     selectedDeposits.length;
 
-  // 입금은 일지로 절대 등록하지 않고, 선택된 수동입금매칭(targets)의 완납 처리만 수행
   const handleSaveAllSequentially = async () => {
     if (saving) return;
     if (totalActions === 0) {
@@ -1783,7 +1892,7 @@ export default function UniversalSmartUpload({
       const updatedRecordsMap = new Map<string, UniversalRecordUpdate>();
       const addedExpenses: UniversalExpenseRecord[] = [];
 
-      // STEP 1-A: 운행 일지 등록 (오픈마일은 등록 시 바로 입금 완료 처리)
+      // STEP 1-A: 운행 일지 등록 (현금결제 누락 방지를 위해 기본 미입금, 3번 매칭 시 완납 처리)
       if (selectedDispatches.length > 0) {
         const recordPayloads = selectedDispatches.map((d, idx) => {
           const realId = `rec_uni_${baseTs}_${idx}`;
@@ -1792,7 +1901,7 @@ export default function UniversalSmartUpload({
           const gross = toNumber(d.grossAmount);
           const feeRate = d.platform === '기타어플' ? toNumber(d.feeRate) : 20;
           const net = Math.round(gross - gross * (feeRate / 100));
-          const isPaidNow = d.platform === '오픈마일' || Boolean(d.isCashPaid);
+          const isPaidNow = Boolean(d.isCashPaid);
           const recDate = d.date || getTodayKST();
 
           return {
@@ -1812,7 +1921,7 @@ export default function UniversalSmartUpload({
             is_expense_paid: false,
             net_amount: net,
             total_claim_amount: gross,
-            payment_method: d.platform === '오픈마일' ? '카드' : '현금',
+            payment_method: '현금',
             platform: d.platform,
             memo: d.memo.trim(),
             ...(isPaidNow ? { paid_at: recDate } : {}),
@@ -2079,6 +2188,7 @@ export default function UniversalSmartUpload({
       setQuickAdvances([]);
       setDeposits([]);
       setSkipped([]);
+      setOpenmileCashAlerts([]);
 
       alert(
         `통합 장부 반영 완료!\n• 운행 일지 등록: ${selectedDispatches.length}건\n• 본인 경비 등록: ${selectedSelfExpenses.length}건\n• 대납 주유비 별도 등록: ${standaloneItems.length}건\n• 수동입금매칭 완료: ${settledCount}건`
@@ -2129,7 +2239,7 @@ export default function UniversalSmartUpload({
                   만능 통합 정리 (1. 일지 → 2. 경비·별도 주유비 → 3. 수동 입금매칭)
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  입금 내역은 일지로 등록하지 않으며, 3번 탭에서 선택하신 일지·대납 건만 입금 완료 처리됩니다.
+                  오픈마일 포인트에서 &apos;기사배정&apos;만 있고 &apos;+운행완료&apos; 입금이 빠진 현금결제 건을 자동으로 찾아냅니다.
                 </p>
               </div>
               <button
@@ -2141,6 +2251,61 @@ export default function UniversalSmartUpload({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/* 오픈마일 현금결제 건 자동 감지 알림 배너 */}
+            {openmileCashAlerts.length > 0 && (
+              <div className="mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-400/50 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-300">
+                  <span>
+                    ⚠️ 오픈마일 현금결제(마일리지 미충전) 의심 {openmileCashAlerts.length}건 발견!
+                  </span>
+                  <span className="text-[10px] font-normal text-amber-200">
+                    수수료 차감만 있고 +운행완료 입금이 없는 차량번호
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                  {openmileCashAlerts.map((alertItem) => (
+                    <div
+                      key={alertItem.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0B1120]/80 border border-amber-400/30 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-white">
+                        <span className="font-mono font-bold text-[#38BDF8]">{alertItem.date}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-extrabold">
+                          🚗 {alertItem.plate}
+                        </span>
+                        <span>
+                          수수료 -{alertItem.feeDeducted.toLocaleString()}원 → 추정 운임{' '}
+                          <strong className="text-amber-300">
+                            {alertItem.estimatedGross.toLocaleString()}원
+                          </strong>
+                        </span>
+                        {alertItem.matchedRecordSummary && (
+                          <span className="text-slate-300">
+                            ({alertItem.matchedRecordSummary})
+                          </span>
+                        )}
+                      </div>
+                      {alertItem.matchedRecordId &&
+                        alertItem.matchedRecordSummary?.includes('입금완료 상태') && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleMarkExistingRecordUnpaid(
+                                alertItem.matchedRecordId!,
+                                alertItem.plate
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-[#EC4899] hover:bg-[#DB2777] text-white text-[10px] font-extrabold cursor-pointer"
+                          >
+                            미수금으로 전환
+                          </button>
+                        )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-3">
               <button
@@ -2205,7 +2370,9 @@ export default function UniversalSmartUpload({
                     <div
                       key={item.tempId}
                       className={`p-3.5 rounded-xl border space-y-2 ${
-                        item.isDuplicate
+                        item.isCashWarning
+                          ? 'bg-amber-500/15 border-amber-400'
+                          : item.isDuplicate
                           ? 'bg-[#EC4899]/10 border-[#EC4899]/40'
                           : item.uncertainFields.length > 0
                           ? 'bg-amber-500/10 border-amber-400/50'
@@ -2223,6 +2390,11 @@ export default function UniversalSmartUpload({
                             className="w-4 h-4 rounded text-[#8B5CF6] cursor-pointer"
                           />
                           <span className="text-xs font-extrabold text-white">#{idx + 1}</span>
+                          {item.isCashWarning && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500 text-[#0B1120] text-[10px] font-extrabold">
+                              ⚠️ 현금결제 건 (수금 확인 필요)
+                            </span>
+                          )}
                           {item.isDuplicate && (
                             <span className="px-2 py-0.5 rounded bg-[#EC4899] text-white text-[10px] font-extrabold flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3" /> {item.duplicateReason}
@@ -2237,9 +2409,7 @@ export default function UniversalSmartUpload({
                               }
                               className="w-3 h-3 rounded text-emerald-400 cursor-pointer"
                             />
-                            {item.platform === '오픈마일'
-                              ? '⚡ 오픈마일 즉시완납(마일리지)'
-                              : '💵 등록 시 입금완료 처리'}
+                            💵 수동 입금완료 표시
                           </label>
                         </div>
                         <button
@@ -2257,13 +2427,9 @@ export default function UniversalSmartUpload({
                         <div className="sm:col-span-2">
                           <select
                             value={item.platform}
-                            onChange={(e) => {
-                              const nextPf = e.target.value;
-                              updateDispatch(item.tempId, {
-                                platform: nextPf,
-                                ...(nextPf === '오픈마일' ? { isCashPaid: true } : {}),
-                              });
-                            }}
+                            onChange={(e) =>
+                              updateDispatch(item.tempId, { platform: e.target.value })
+                            }
                             className="w-full px-2 py-1.5 rounded-lg text-xs"
                           >
                             {PLATFORMS.map((p) => (
